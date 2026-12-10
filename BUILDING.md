@@ -18,8 +18,8 @@ With presets (`cmake --list-presets`):
 | `default`   | native release, Ninja                                     |
 | `debug`     | native debug, Ninja                                       |
 | `all-cpus`  | native release, every CPU variant                         |
-| `vs-x86`    | Visual Studio 2022, Win32, every variant + ntvdm          |
-| `vs-x64`    | Visual Studio 2022, x64, every variant                    |
+| `vs-x86`    | newest installed Visual Studio, Win32, every variant + ntvdm |
+| `vs-x64`    | newest installed Visual Studio, x64, every variant        |
 | `mingw-x86` | 32-bit Windows from Linux (MinGW-w64), every variant + ntvdm |
 | `mingw-x64` | 64-bit Windows from Linux (MinGW-w64), every variant      |
 

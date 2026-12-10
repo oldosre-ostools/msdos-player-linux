@@ -41,11 +41,6 @@ else()
 endif()
 
 option(MSDOS_IA32 "Build msdos_ia32 with the Neko Project 21/W CPU core" ON)
-set(_ntvdm_default OFF)
-if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
-	set(_ntvdm_default ON)
-endif()
-option(MSDOS_NTVDM "Build the ntvdm helper (32-bit Windows only)" ${_ntvdm_default})
 set(MSDOS_WINDOW AUTO CACHE STRING "SDL2 text-mode window on POSIX (AUTO, ON, OFF)")
 set_property(CACHE MSDOS_WINDOW PROPERTY STRINGS AUTO ON OFF)
 option(MSDOS_DEBUGGER "Build with the built-in debugger" OFF)
@@ -53,6 +48,28 @@ option(MSDOS_DEBUG_LOG "Build with the debug log" OFF)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+# ---------------------------------------------------------------------------
+# target platform
+#
+# Decided by the compiler, not by CMake's idea of the host: CMake from the
+# MSYS2 "MSYS" environment reports CMAKE_SYSTEM_NAME=MSYS (WIN32 unset) even
+# when it drives a MinGW compiler that builds native Windows programs.
+# ---------------------------------------------------------------------------
+
+include(CheckCSourceCompiles)
+if(WIN32 OR MSVC)
+	set(MSDOS_WIN32 ON)
+else()
+	check_c_source_compiles("#ifndef _WIN32\n#error not Windows\n#endif\nint main(void) { return 0; }" MSDOS_WIN32)
+endif()
+if(MSDOS_WIN32 AND NOT MSVC)
+	set(MSDOS_MINGW ON)
+endif()
+if(MSDOS_WIN32)
+	check_c_source_compiles("#ifdef _WIN64\n#error 64-bit\n#endif\nint main(void) { return 0; }" MSDOS_WIN32_X86)
+endif()
+option(MSDOS_NTVDM "Build the ntvdm helper (32-bit Windows only)" ${MSDOS_WIN32_X86})
 
 # ---------------------------------------------------------------------------
 # flags shared by every target
@@ -70,7 +87,8 @@ if(MSVC)
 	# static runtime, as the Visual Studio projects used
 	set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 	target_compile_definitions(msdos_options INTERFACE WIN32 _CONSOLE _CRT_SECURE_NO_WARNINGS)
-	target_compile_options(msdos_options INTERFACE /W3 /bigobj /wd4996 /wd4244 /wd4267 /wd4018)
+	target_compile_options(msdos_options INTERFACE /W3 /bigobj /wd4996 /wd4244 /wd4267 /wd4018
+		$<$<NOT:$<CONFIG:Debug>>:/GF /Gy /Oi /GS- /guard:cf->)
 else()
 	target_compile_definitions(msdos_options INTERFACE _MT _MB_MAP_DIRECT)
 	target_compile_options(msdos_options INTERFACE
@@ -90,7 +108,7 @@ endif()
 # platform layer
 # ---------------------------------------------------------------------------
 
-if(WIN32)
+if(MSDOS_WIN32)
 	# Neko Project 21/W printer emulation (Windows spooler)
 	file(GLOB_RECURSE MSDOS_PRINT_SOURCES CONFIGURE_DEPENDS
 		${CMAKE_SOURCE_DIR}/np21_print/*.cpp)
@@ -98,13 +116,33 @@ if(WIN32)
 	add_library(msdos_platform INTERFACE)
 	target_link_libraries(msdos_platform INTERFACE
 		winmm psapi wsock32 mpr gdi32 user32 uuid setupapi winspool)
-	if(MINGW)
+	# as the old projects linked: fixed base, large-address-aware on x86
+	if(MSVC)
+		target_link_options(msdos_platform INTERFACE /DYNAMICBASE:NO
+			$<$<BOOL:${MSDOS_WIN32_X86}>:/LARGEADDRESSAWARE>
+			$<$<NOT:$<CONFIG:Debug>>:/OPT:REF /OPT:ICF>)
+	else()
+		target_link_options(msdos_platform INTERFACE -Wl,--disable-dynamicbase
+			$<$<BOOL:${MSDOS_WIN32_X86}>:-Wl,--large-address-aware>)
+	endif()
+	if(MSDOS_MINGW)
 		target_link_options(msdos_platform INTERFACE -mconsole -static -static-libgcc -static-libstdc++)
-		# the manifest goes in as a resource
-		enable_language(RC)
+		# the manifest goes in as a resource. windres is run directly: CMake's
+		# RC support assumes rc.exe syntax when it does not see Windows as the
+		# platform (MSYS environment), which windres rejects.
+		get_filename_component(_cc_name ${CMAKE_C_COMPILER} NAME_WE)
+		string(REGEX REPLACE "(gcc|clang|cc)$" "" _prefix "${_cc_name}")
+		get_filename_component(_cc_dir ${CMAKE_C_COMPILER} DIRECTORY)
+		find_program(MSDOS_WINDRES NAMES ${_prefix}windres windres HINTS ${_cc_dir} REQUIRED)
 		set(_manifest_rc ${CMAKE_BINARY_DIR}/msdos_manifest.rc)
-		file(WRITE ${_manifest_rc} "1 24 \"${CMAKE_SOURCE_DIR}/vista.manifest\"\n")
-		set(MSDOS_MANIFEST ${_manifest_rc})
+		set(_manifest_obj ${CMAKE_BINARY_DIR}/msdos_manifest.o)
+		file(WRITE ${_manifest_rc} "1 24 \"vista.manifest\"\n")
+		add_custom_command(OUTPUT ${_manifest_obj}
+			COMMAND ${MSDOS_WINDRES} -I ${CMAKE_SOURCE_DIR} -i ${_manifest_rc} -o ${_manifest_obj}
+			DEPENDS ${_manifest_rc} ${CMAKE_SOURCE_DIR}/vista.manifest
+			COMMENT "Embedding vista.manifest")
+		set_source_files_properties(${_manifest_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+		set(MSDOS_MANIFEST ${_manifest_obj})
 	else()
 		set(MSDOS_MANIFEST ${CMAKE_SOURCE_DIR}/vista.manifest)
 	endif()
@@ -152,7 +190,7 @@ endif()
 function(msdos_add_executable name)
 	add_executable(${name} ${ARGN})
 	target_link_libraries(${name} PRIVATE msdos_options msdos_platform)
-	if(WIN32)
+	if(MSDOS_WIN32)
 		target_sources(${name} PRIVATE ${MSDOS_PRINT_SOURCES} ${MSDOS_MANIFEST})
 	endif()
 	install(TARGETS ${name} RUNTIME DESTINATION bin)
@@ -193,17 +231,25 @@ endif()
 
 # ntvdm helper: lets 32-bit Windows run VDD-based programs
 if(MSDOS_NTVDM)
-	if(NOT (WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4))
+	if(NOT MSDOS_WIN32_X86)
 		message(FATAL_ERROR "MSDOS_NTVDM needs a 32-bit Windows target")
 	endif()
-	add_library(ntvdm SHARED ntvdm.c ntvdm.def)
+	if(MSVC)
+		add_library(ntvdm SHARED ntvdm.c ntvdm.def)
+	else()
+		# linked as a DLL by hand, like the old makefile: this works whatever
+		# CMake thinks of the platform (MSYS environment included)
+		add_executable(ntvdm ntvdm.c)
+		target_link_options(ntvdm PRIVATE -shared -static-libgcc
+			-Wl,--enable-stdcall-fixup -Wl,--kill-at ${CMAKE_SOURCE_DIR}/ntvdm.def)
+		set_property(TARGET ntvdm APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/ntvdm.def)
+	endif()
 	target_link_libraries(ntvdm PRIVATE msdos_options)
 	target_compile_definitions(ntvdm PRIVATE _WINDOWS _USRDLL NTVDM_EXPORTS)
 	# shipped as ntvdm.exe next to msdos_*.exe, as upstream does
-	set_target_properties(ntvdm PROPERTIES PREFIX "" SUFFIX ".exe")
-	if(MINGW)
-		target_link_options(ntvdm PRIVATE -static-libgcc -Wl,--enable-stdcall-fixup -Wl,--kill-at)
-	endif()
+	set_target_properties(ntvdm PROPERTIES PREFIX "" SUFFIX ".exe"
+		RUNTIME_OUTPUT_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
+		LIBRARY_OUTPUT_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
 	install(TARGETS ntvdm RUNTIME DESTINATION bin LIBRARY DESTINATION bin)
 endif()
 
@@ -212,7 +258,7 @@ endif()
 # ---------------------------------------------------------------------------
 
 include(CTest)
-if(BUILD_TESTING AND NOT WIN32)
+if(BUILD_TESTING AND NOT MSDOS_WIN32)
 	find_program(NASM_EXECUTABLE nasm)
 	find_package(Python3 COMPONENTS Interpreter)
 	if(NASM_EXECUTABLE AND Python3_FOUND)
