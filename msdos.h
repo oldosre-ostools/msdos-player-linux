@@ -1465,7 +1465,8 @@ int pcbios_get_key_buffer_count();
 void pcbios_clear_key_buffer();
 bool pcbios_set_key_buffer(UINT8 key_char, UINT8 key_scan);
 bool pcbios_get_key_buffer(UINT8 *key_char, UINT8 *key_scan);
-void set_kbc_buffer(UINT8 key_char, UINT8 key_scan, UINT8 port_data);
+#define KBC_PORT_ONLY 0x1000000
+void set_kbc_buffer(UINT8 key_char, UINT8 key_scan, UINT8 port_data, bool port_only = false);
 bool pcbios_check_key_buffer(UINT8 *key_char, UINT8 *key_scan);
 void pcbios_update_key_code(bool wait);
 

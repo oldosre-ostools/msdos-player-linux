@@ -6142,6 +6142,18 @@ bool update_console_input()
 							} else if(scn == 0x57 || scn == 0x58) {
 								scn += 0x85 - 0x57;
 							}
+							// Shift, Ctrl and Alt make codes reach port 60h (INT 9 hooks such as
+							// QBasic's Alt menu need them) but never the BIOS key buffer
+							if(scn == 0x1d || scn == 0x2a || scn == 0x36 || scn == 0x38) {
+								if(kbc_buffer != NULL) {
+									enter_key_buf_lock();
+									if(enh) {
+										set_kbc_buffer(0x00, enh, enh, true);
+									}
+									set_kbc_buffer(0x00, scn, scn, true);
+									leave_key_buf_lock();
+								}
+							}
 							// ignore Shift, Ctrl, Alt, Win and Menu keys
 							if(scn != 0x00 && scn != 0x1d && scn != 0x2a && scn != 0x36 && scn != 0x38 && !(scn >= 0x5b && scn <= 0x5d && scn == scn_old)) {
 								if(kbc_buffer != NULL) {
@@ -6221,7 +6233,18 @@ bool update_console_input()
 								}
 							}
 						} else {
-							// ignore Shift, Ctrl, Alt, Win and Menu keys also when released
+							// Shift, Ctrl and Alt break codes: port 60h only, as above
+							if(scn == 0x1d || scn == 0x2a || scn == 0x36 || scn == 0x38) {
+								if(kbc_buffer != NULL) {
+									enter_key_buf_lock();
+									if(enh) {
+										set_kbc_buffer(0x00, enh, enh, true);
+									}
+									set_kbc_buffer(0x00, scn, scn | 0x80, true);
+									leave_key_buf_lock();
+								}
+							}
+							// ignore Win and Menu keys also when released
 							if(scn != 0x1d && scn != 0x2a && scn != 0x36 && scn != 0x38 && !(scn >= 0x5b && scn <= 0x5d)) {
 								if(kbc_buffer != NULL) {
 									enter_key_buf_lock();
@@ -6275,7 +6298,7 @@ bool update_key_buffer()
 				enter_key_buf_lock();
 				while(!kbc_buffer->empty()) {
 					int key_data = kbc_buffer->read();
-					if(!((key_data >> 16) & 0x80)) {
+					if(!((key_data >> 16) & 0x80) && !(key_data & KBC_PORT_ONLY)) {
 						pcbios_set_key_buffer((UINT8)(key_data & 0xff), (UINT8)((key_data >> 8) & 0xff));
 						kbd_read_data(); // clear OUTBF
 						buf_empty = false; //pcbios_is_key_buffer_empty();
@@ -8600,7 +8623,7 @@ int console_kbhit()
 		int ret = 0;
 		while(!kbc_buffer->empty()) {
 			int key_data = kbc_buffer->read();
-			if(!((key_data >> 16) & 0x80)) {
+			if(!((key_data >> 16) & 0x80) && !(key_data & KBC_PORT_ONLY)) {
 				pcbios_set_key_buffer((UINT8)(key_data & 0xff), (UINT8)((key_data >> 8) & 0xff));
 				ret = 1;
 				break;
@@ -14997,10 +15020,12 @@ bool pcbios_get_key_buffer(UINT8 *key_char, UINT8 *key_scan)
 	return(ret);
 }
 
-void set_kbc_buffer(UINT8 key_char, UINT8 key_scan, UINT8 port_data)
+void set_kbc_buffer(UINT8 key_char, UINT8 key_scan, UINT8 port_data, bool port_only)
 {
 	if(kbc_buffer != NULL) {
-		kbc_buffer->write(key_char | (key_scan << 8) | (port_data << 16));
+		// KBC_PORT_ONLY: the code is visible at port 60h but the BIOS INT 9
+		// handler must not turn it into a key buffer entry (modifier keys)
+		kbc_buffer->write(key_char | (key_scan << 8) | (port_data << 16) | (port_only ? KBC_PORT_ONLY : 0));
 	}
 }
 
@@ -24765,7 +24790,7 @@ void msdos_syscall(unsigned num)
 			if(!pcbios_is_key_buffer_full()) {
 				// keyboard data is read by PC BIOS and pushed into key buffer
 				int key_data = kbc_buffer->read();
-				if(!((key_data >> 16) & 0x80)) {
+				if(!((key_data >> 16) & 0x80) && !(key_data & KBC_PORT_ONLY)) {
 					pcbios_set_key_buffer((UINT8)(key_data & 0xff), (UINT8)((key_data >> 8) & 0xff));
 				}
 				kbd_read_data(); // clear OUTBF

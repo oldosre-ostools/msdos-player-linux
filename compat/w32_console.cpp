@@ -1307,7 +1307,7 @@ extern "C" UINT MapVirtualKeyA(UINT code, UINT type)
 	return 0;
 }
 
-static void push_key(bool down, WORD vk, WORD scan, uint32_t ch, DWORD ctrl, WORD repeat = 1)
+static void push_key_now(bool down, WORD vk, WORD scan, uint32_t ch, DWORD ctrl, WORD repeat = 1)
 {
 	/* track modifiers for GetKeyState and the control state */
 	DWORD bit = 0;
@@ -1347,11 +1347,74 @@ static void push_key(bool down, WORD vk, WORD scan, uint32_t ch, DWORD ctrl, WOR
 	inq.push_back(r);
 }
 
+/* synthetic modifier releases wait a little so the program can see the
+   modifier held while it handles the key (BIOS shift flags) */
+struct deferred_key { uint64_t due; bool down; WORD vk, scan; uint32_t ch; DWORD ctrl; };
+static std::deque<deferred_key> deferred;
+
+static uint64_t mono_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void flush_deferred(bool all)
+{
+	uint64_t now = mono_ms();
+	while(!deferred.empty() && (all || deferred.front().due <= now)) {
+		deferred_key d = deferred.front();
+		deferred.pop_front();
+		push_key_now(d.down, d.vk, d.scan, d.ch, d.ctrl);
+	}
+}
+
+static void push_key(bool down, WORD vk, WORD scan, uint32_t ch, DWORD ctrl, WORD repeat = 1)
+{
+	flush_deferred(true);	/* keep order: earlier releases go first */
+	push_key_now(down, vk, scan, ch, ctrl, repeat);
+}
+
+static void push_key_later(bool down, WORD vk, WORD scan, uint32_t ch, DWORD ctrl, int ms)
+{
+	deferred.push_back({mono_ms() + ms, down, vk, scan, ch, ctrl});
+}
+
 /* one key press (down + up unless the terminal reports releases itself) */
 static void press(WORD vk, WORD scan, uint32_t ch, DWORD ctrl, int event /* 0 both, 1 down, 2 repeat, 3 up */)
 {
+	/* A legacy terminal only reports modifiers as flags on the key itself.
+	   Programs that track Shift/Ctrl/Alt from scan codes (ZZT's Shift+arrow,
+	   anything with its own INT 9 handler) need the modifier's own press and
+	   release, so wrap the key in them the way a real keyboard would. */
+	static const struct { DWORD bit; WORD vk; WORD scan; DWORD enh; } mods[] = {
+		{SHIFT_PRESSED, VK_SHIFT, 0x2A, 0},
+		{LEFT_CTRL_PRESSED, VK_CONTROL, 0x1D, 0},
+		{RIGHT_CTRL_PRESSED, VK_CONTROL, 0x1D, ENHANCED_KEY},
+		{LEFT_ALT_PRESSED, VK_MENU, 0x38, 0},
+		{RIGHT_ALT_PRESSED, VK_MENU, 0x38, ENHANCED_KEY},
+	};
+	bool wrap = event == 0 && vk != VK_SHIFT && vk != VK_CONTROL && vk != VK_MENU;
+	DWORD held = 0;
+	if(wrap) {
+		DWORD state = ctrl & ~(CAPSLOCK_ON | NUMLOCK_ON | SCROLLLOCK_ON | ENHANCED_KEY);
+		for(auto &m : mods) {
+			if((state & m.bit) && !(mod_state & m.bit)) {
+				held |= state & m.bit;
+				push_key(true, m.vk, m.scan, 0, (held & ~m.bit) | m.bit | m.enh);
+			}
+		}
+	}
 	if(event == 0 || event == 1 || event == 2) push_key(true, vk, scan, ch, ctrl);
 	if(event == 0 || event == 3) push_key(false, vk, scan, ch, ctrl);
+	if(wrap) {
+		for(int i = (int)(sizeof(mods) / sizeof(mods[0])) - 1; i >= 0; i--) {
+			if(held & mods[i].bit) {
+				held &= ~mods[i].bit;
+				push_key_later(false, mods[i].vk, mods[i].scan, 0, held | mods[i].enh, 120);
+			}
+		}
+	}
 }
 
 static DWORD mods_to_ctrl(int mods)
@@ -1582,6 +1645,14 @@ static void start_input_thread(void)
 		for(;;) {
 			struct pollfd p[2] = {{tty_fd, POLLIN, 0}, {wake_pipe[0], POLLIN, 0}};
 			int timeout = pending.empty() ? -1 : 30;	/* lone ESC after 30ms */
+			{
+				std::lock_guard<std::recursive_mutex> g(con_lock);
+				if(!deferred.empty()) {
+					int64_t left = (int64_t)deferred.front().due - (int64_t)mono_ms();
+					if(left < 0) left = 0;
+					if(timeout < 0 || left < timeout) timeout = (int)left;
+				}
+			}
 			int r = poll(p, wake_pipe[0] >= 0 ? 2 : 1, timeout);
 			if(r < 0 && errno == EINTR) continue;
 			if(p[1].revents & POLLIN) {
@@ -1604,6 +1675,11 @@ static void start_input_thread(void)
 			if(!active) continue;	/* a host program owns the terminal */
 			std::lock_guard<std::recursive_mutex> g(con_lock);
 			size_t before = inq.size();
+			flush_deferred(false);
+			if(r == 0 && pending.empty()) {
+				if(inq.size() != before) input_cv.notify_all();
+				continue;
+			}
 			while(!pending.empty()) {
 				size_t used = parse_input(pending, flush);
 				if(used == 0) break;
