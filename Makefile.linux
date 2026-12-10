@@ -20,12 +20,21 @@ OPT = -Og -g
 else
 OPT = -O2
 endif
+# SDL2 gives the optional MSDOS_WINDOW text window (make NOSDL=1 to skip)
+ifndef NOSDL
+SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
+SDL_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
+endif
+ifneq ($(strip $(SDL_LIBS)),)
+COMMON += -DHAVE_SDL2 $(SDL_CFLAGS)
+endif
+
 CFLAGS   = $(OPT) $(COMMON) $(WARN)
 CXXFLAGS = $(CFLAGS) -std=gnu++17
-LIBS = -lpthread
+LIBS = -lpthread $(SDL_LIBS)
 
 COMPAT_SRCS = compat/w32_core.cpp compat/w32_file.cpp compat/w32_console.cpp \
-              compat/w32_stubs.cpp compat/w32_string.cpp
+              compat/w32_stubs.cpp compat/w32_string.cpp compat/w32_window.cpp
 COMPAT_OBJS = $(COMPAT_SRCS:%.cpp=$(OUTD)/obj/%.o)
 
 SOFTFLOAT = -Imame/lib/softfloat/source/include

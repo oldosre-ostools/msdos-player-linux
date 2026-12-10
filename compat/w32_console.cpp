@@ -25,6 +25,7 @@
 */
 
 #include "w32_internal.h"
+#include "w32_console_internal.h"
 #include "cp437.h"
 #include <termios.h>
 #include <sys/ioctl.h>
@@ -89,6 +90,8 @@ static bool truecolor = false;
 static bool kitty_keys = false;
 static std::atomic<bool> resize_flag{false};
 static int wake_pipe[2] = {-1, -1};
+static bool window_mode = false;	/* MSDOS_WINDOW: SDL window instead of the terminal */
+static std::atomic<int> window_state{0};	/* 0 idle, 1 starting, 2 failed */
 
 static w32_console_obj *con_in_obj = NULL, *con_out_obj = NULL;
 
@@ -188,9 +191,54 @@ static bool read_reply(std::string &out, char final, int timeout_ms)
 static void start_input_thread(void);
 static void start_render_thread(void);
 
+static bool open_window(void)
+{
+#ifdef HAVE_SDL2
+	const char *w = getenv("MSDOS_WINDOW");
+	if(!w || !*w || strcmp(w, "0") == 0) return false;
+	/* without a graphical session SDL may pick a headless driver and the
+	   output would go nowhere; SDL_VIDEODRIVER overrides the check */
+	const char *dpy = getenv("DISPLAY"), *wl = getenv("WAYLAND_DISPLAY"), *drv = getenv("SDL_VIDEODRIVER");
+	if(!(dpy && *dpy) && !(wl && *wl) && !(drv && *drv)) {
+		fprintf(stderr, "msdos: MSDOS_WINDOW needs a graphical session (no DISPLAY or WAYLAND_DISPLAY), using the terminal\n");
+		return false;
+	}
+	int cols = 80, rows = 25;
+	if(strchr(w, 'x')) sscanf(w, "%dx%d", &cols, &rows);
+	if(cols < 40 || cols > 256) cols = 80;
+	if(rows < 10 || rows > 128) rows = 25;
+	term_cols = cols;
+	term_rows = rows;
+	reset_buffer(cols, rows);
+	window_state = 1;
+	if(w32_window_start(cols, rows)) {
+		window_mode = true;
+		return true;
+	}
+	window_state = 2;
+	return false;
+#else
+	static bool warned = false;
+	const char *w = getenv("MSDOS_WINDOW");
+	if(w && *w && strcmp(w, "0") != 0 && !warned) {
+		warned = true;
+		fprintf(stderr, "msdos: built without SDL2, MSDOS_WINDOW ignored\n");
+	}
+	return false;
+#endif
+}
+
+void w32con_window_failed(void) { window_state = 2; }
+bool w32con_window_pending(void) { return window_state == 1; }
+
 static bool open_terminal(void)
 {
-	if(tty_fd >= 0) return true;
+	if(window_mode || tty_fd >= 0) return true;
+	static bool tried_window = false;
+	if(!tried_window) {
+		tried_window = true;
+		if(open_window()) return true;
+	}
 	int fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if(fd < 0) return false;
 	tty_fd = high_fd(fd);
@@ -283,6 +331,11 @@ static void ensure_active(void)
 {
 	if(active) return;
 	if(!open_terminal()) return;
+	if(window_mode) {
+		active = true;
+		dirty = true;
+		return;
+	}
 	enter_raw();
 	locate_origin();
 	detect_kitty();
@@ -303,6 +356,14 @@ void w32_console_shutdown(void)
 {
 	std::lock_guard<std::recursive_mutex> g(con_lock);
 	if(!active) return;
+	if(window_mode) {
+#ifdef HAVE_SDL2
+		w32_window_stop();
+#endif
+		active = false;
+		shut_down_once = true;
+		return;
+	}
 	render_now();
 	std::string s = "\x1b[0m";
 	if(kitty_keys) s += "\x1b[<u";
@@ -1892,4 +1953,36 @@ extern "C" void keybd_event(BYTE vk, BYTE scan, DWORD flags, ULONG_PTR extra)
 	DWORD ctrl = (flags & KEYEVENTF_EXTENDEDKEY) ? ENHANCED_KEY : 0;
 	push_key(!(flags & KEYEVENTF_KEYUP), vk, scan, 0, ctrl);
 	input_cv.notify_all();
+}
+
+/* ------------------------------------------------------------------------
+	window front end
+------------------------------------------------------------------------ */
+
+void w32con_snapshot(con_snapshot &s)
+{
+	std::lock_guard<std::recursive_mutex> g(con_lock);
+	s.w = width;
+	s.h = height;
+	s.cells.resize((size_t)width * height);
+	for(int i = 0; i < width * height; i++) s.cells[i] = (uint16_t)(buf[i].byte | ((buf[i].attr & 0xFF) << 8));
+	s.cx = cur_x;
+	s.cy = cur_y;
+	s.cursor_visible = cursor_info.bVisible != 0;
+	s.cursor_size = (int)cursor_info.dwSize;
+	s.blink_enabled = blink_src && (*blink_src & blink_mask);
+	s.title = title;
+}
+
+void w32con_key(bool down, WORD vk, WORD scan, uint32_t ch, DWORD ctrl, bool repeat)
+{
+	(void)repeat;
+	std::lock_guard<std::recursive_mutex> g(con_lock);
+	push_key(down, vk, scan, ch, ctrl);
+	input_cv.notify_all();
+}
+
+void w32con_close_event(void)
+{
+	raise_ctrl_event(CTRL_CLOSE_EVENT);
 }

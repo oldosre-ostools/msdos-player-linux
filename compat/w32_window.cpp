@@ -1,0 +1,299 @@
+/*
+	Win32 compatibility layer: optional SDL2 window for the text console.
+
+	Enabled with MSDOS_WINDOW=1 (or MSDOS_WINDOW=<cols>x<rows>). The
+	console's screen buffer is drawn the way a VGA draws text mode: a
+	9x16 character cell from the VGA font (with the 9th column repeated
+	for the line-drawing range C0h-DFh), 16 colours, blinking attribute
+	bit 7 and a blinking hardware cursor. The window shows a 4:3 image and
+	scales to any size.
+
+	Keyboard input comes from SDL with real press and release events and
+	PC scan codes, so programs that hook INT 9 or react to a lone Alt
+	(QBasic, editors, games) behave as on real hardware.
+
+	Built only when SDL2 is available (HAVE_SDL2).
+*/
+
+#ifdef HAVE_SDL2
+
+#include "w32_internal.h"
+#include "w32_console_internal.h"
+#include "vga_font.h"
+#include <SDL.h>
+#include <thread>
+#include <atomic>
+
+static const uint32_t vga_argb[16] = {
+	0xFF000000, 0xFF0000AA, 0xFF00AA00, 0xFF00AAAA, 0xFFAA0000, 0xFFAA00AA, 0xFFAA5500, 0xFFAAAAAA,
+	0xFF555555, 0xFF5555FF, 0xFF55FF55, 0xFF55FFFF, 0xFFFF5555, 0xFFFF55FF, 0xFFFFFF55, 0xFFFFFFFF,
+};
+
+/* SDL scancode -> (virtual key, set 1 scan code, enhanced) */
+struct keymap { SDL_Scancode sc; WORD vk; WORD scan; bool enh; };
+static const keymap keys[] = {
+	{SDL_SCANCODE_ESCAPE, VK_ESCAPE, 0x01, false},
+	{SDL_SCANCODE_1, '1', 0x02, false}, {SDL_SCANCODE_2, '2', 0x03, false}, {SDL_SCANCODE_3, '3', 0x04, false},
+	{SDL_SCANCODE_4, '4', 0x05, false}, {SDL_SCANCODE_5, '5', 0x06, false}, {SDL_SCANCODE_6, '6', 0x07, false},
+	{SDL_SCANCODE_7, '7', 0x08, false}, {SDL_SCANCODE_8, '8', 0x09, false}, {SDL_SCANCODE_9, '9', 0x0A, false},
+	{SDL_SCANCODE_0, '0', 0x0B, false}, {SDL_SCANCODE_MINUS, VK_OEM_MINUS, 0x0C, false},
+	{SDL_SCANCODE_EQUALS, VK_OEM_PLUS, 0x0D, false}, {SDL_SCANCODE_BACKSPACE, VK_BACK, 0x0E, false},
+	{SDL_SCANCODE_TAB, VK_TAB, 0x0F, false},
+	{SDL_SCANCODE_Q, 'Q', 0x10, false}, {SDL_SCANCODE_W, 'W', 0x11, false}, {SDL_SCANCODE_E, 'E', 0x12, false},
+	{SDL_SCANCODE_R, 'R', 0x13, false}, {SDL_SCANCODE_T, 'T', 0x14, false}, {SDL_SCANCODE_Y, 'Y', 0x15, false},
+	{SDL_SCANCODE_U, 'U', 0x16, false}, {SDL_SCANCODE_I, 'I', 0x17, false}, {SDL_SCANCODE_O, 'O', 0x18, false},
+	{SDL_SCANCODE_P, 'P', 0x19, false}, {SDL_SCANCODE_LEFTBRACKET, VK_OEM_4, 0x1A, false},
+	{SDL_SCANCODE_RIGHTBRACKET, VK_OEM_6, 0x1B, false}, {SDL_SCANCODE_RETURN, VK_RETURN, 0x1C, false},
+	{SDL_SCANCODE_LCTRL, VK_CONTROL, 0x1D, false},
+	{SDL_SCANCODE_A, 'A', 0x1E, false}, {SDL_SCANCODE_S, 'S', 0x1F, false}, {SDL_SCANCODE_D, 'D', 0x20, false},
+	{SDL_SCANCODE_F, 'F', 0x21, false}, {SDL_SCANCODE_G, 'G', 0x22, false}, {SDL_SCANCODE_H, 'H', 0x23, false},
+	{SDL_SCANCODE_J, 'J', 0x24, false}, {SDL_SCANCODE_K, 'K', 0x25, false}, {SDL_SCANCODE_L, 'L', 0x26, false},
+	{SDL_SCANCODE_SEMICOLON, VK_OEM_1, 0x27, false}, {SDL_SCANCODE_APOSTROPHE, VK_OEM_7, 0x28, false},
+	{SDL_SCANCODE_GRAVE, VK_OEM_3, 0x29, false}, {SDL_SCANCODE_LSHIFT, VK_SHIFT, 0x2A, false},
+	{SDL_SCANCODE_BACKSLASH, VK_OEM_5, 0x2B, false}, {SDL_SCANCODE_NONUSBACKSLASH, VK_OEM_102, 0x56, false},
+	{SDL_SCANCODE_Z, 'Z', 0x2C, false}, {SDL_SCANCODE_X, 'X', 0x2D, false}, {SDL_SCANCODE_C, 'C', 0x2E, false},
+	{SDL_SCANCODE_V, 'V', 0x2F, false}, {SDL_SCANCODE_B, 'B', 0x30, false}, {SDL_SCANCODE_N, 'N', 0x31, false},
+	{SDL_SCANCODE_M, 'M', 0x32, false}, {SDL_SCANCODE_COMMA, VK_OEM_COMMA, 0x33, false},
+	{SDL_SCANCODE_PERIOD, VK_OEM_PERIOD, 0x34, false}, {SDL_SCANCODE_SLASH, VK_OEM_2, 0x35, false},
+	{SDL_SCANCODE_RSHIFT, VK_SHIFT, 0x36, false}, {SDL_SCANCODE_KP_MULTIPLY, VK_MULTIPLY, 0x37, false},
+	{SDL_SCANCODE_LALT, VK_MENU, 0x38, false}, {SDL_SCANCODE_SPACE, VK_SPACE, 0x39, false},
+	{SDL_SCANCODE_CAPSLOCK, VK_CAPITAL, 0x3A, false},
+	{SDL_SCANCODE_F1, VK_F1, 0x3B, false}, {SDL_SCANCODE_F2, VK_F2, 0x3C, false}, {SDL_SCANCODE_F3, VK_F3, 0x3D, false},
+	{SDL_SCANCODE_F4, VK_F4, 0x3E, false}, {SDL_SCANCODE_F5, VK_F5, 0x3F, false}, {SDL_SCANCODE_F6, VK_F6, 0x40, false},
+	{SDL_SCANCODE_F7, VK_F7, 0x41, false}, {SDL_SCANCODE_F8, VK_F8, 0x42, false}, {SDL_SCANCODE_F9, VK_F9, 0x43, false},
+	{SDL_SCANCODE_F10, VK_F10, 0x44, false}, {SDL_SCANCODE_NUMLOCKCLEAR, VK_NUMLOCK, 0x45, false},
+	{SDL_SCANCODE_SCROLLLOCK, VK_SCROLL, 0x46, false},
+	{SDL_SCANCODE_KP_7, VK_NUMPAD7, 0x47, false}, {SDL_SCANCODE_KP_8, VK_NUMPAD8, 0x48, false},
+	{SDL_SCANCODE_KP_9, VK_NUMPAD9, 0x49, false}, {SDL_SCANCODE_KP_MINUS, VK_SUBTRACT, 0x4A, false},
+	{SDL_SCANCODE_KP_4, VK_NUMPAD4, 0x4B, false}, {SDL_SCANCODE_KP_5, VK_NUMPAD5, 0x4C, false},
+	{SDL_SCANCODE_KP_6, VK_NUMPAD6, 0x4D, false}, {SDL_SCANCODE_KP_PLUS, VK_ADD, 0x4E, false},
+	{SDL_SCANCODE_KP_1, VK_NUMPAD1, 0x4F, false}, {SDL_SCANCODE_KP_2, VK_NUMPAD2, 0x50, false},
+	{SDL_SCANCODE_KP_3, VK_NUMPAD3, 0x51, false}, {SDL_SCANCODE_KP_0, VK_NUMPAD0, 0x52, false},
+	{SDL_SCANCODE_KP_PERIOD, VK_DECIMAL, 0x53, false},
+	{SDL_SCANCODE_F11, VK_F11, 0x57, false}, {SDL_SCANCODE_F12, VK_F12, 0x58, false},
+	{SDL_SCANCODE_KP_ENTER, VK_RETURN, 0x1C, true}, {SDL_SCANCODE_RCTRL, VK_CONTROL, 0x1D, true},
+	{SDL_SCANCODE_KP_DIVIDE, VK_DIVIDE, 0x35, true}, {SDL_SCANCODE_PRINTSCREEN, VK_SNAPSHOT, 0x37, true},
+	{SDL_SCANCODE_RALT, VK_MENU, 0x38, true}, {SDL_SCANCODE_HOME, VK_HOME, 0x47, true},
+	{SDL_SCANCODE_UP, VK_UP, 0x48, true}, {SDL_SCANCODE_PAGEUP, VK_PRIOR, 0x49, true},
+	{SDL_SCANCODE_LEFT, VK_LEFT, 0x4B, true}, {SDL_SCANCODE_RIGHT, VK_RIGHT, 0x4D, true},
+	{SDL_SCANCODE_END, VK_END, 0x4F, true}, {SDL_SCANCODE_DOWN, VK_DOWN, 0x50, true},
+	{SDL_SCANCODE_PAGEDOWN, VK_NEXT, 0x51, true}, {SDL_SCANCODE_INSERT, VK_INSERT, 0x52, true},
+	{SDL_SCANCODE_DELETE, VK_DELETE, 0x53, true}, {SDL_SCANCODE_LGUI, VK_LWIN, 0x5B, true},
+	{SDL_SCANCODE_RGUI, VK_RWIN, 0x5C, true}, {SDL_SCANCODE_APPLICATION, VK_APPS, 0x5D, true},
+	{SDL_SCANCODE_PAUSE, VK_PAUSE, 0x45, false},
+};
+
+/* the character a US keyboard produces; the console converts it to the
+   input code page. Unshifted / shifted pairs by scan code. */
+static uint32_t key_char(WORD vk, WORD scan, bool enh, DWORD ctrl)
+{
+	static const char normal[0x40] =
+		"\0\0331234567890-=\b\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+	static const char shifted[0x40] =
+		"\0\033!@#$%^&*()_+\b\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+	bool shift = ctrl & SHIFT_PRESSED;
+	bool caps = ctrl & CAPSLOCK_ON;
+	bool ctl = ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED);
+	bool alt = ctrl & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED);
+	if(enh) {
+		if(vk == VK_RETURN) return '\r';
+		if(vk == VK_DIVIDE) return '/';
+		return 0;
+	}
+	if(vk >= VK_NUMPAD0 && vk <= VK_DECIMAL) {
+		if(!(ctrl & NUMLOCK_ON) || shift) return (vk == VK_MULTIPLY) ? '*' : (vk == VK_ADD) ? '+' : (vk == VK_SUBTRACT) ? '-' : 0;
+		if(vk <= VK_NUMPAD9) return '0' + (vk - VK_NUMPAD0);
+		return vk == VK_DECIMAL ? '.' : vk == VK_MULTIPLY ? '*' : vk == VK_ADD ? '+' : '-';
+	}
+	if(scan >= 0x40 || scan == 0x56) return scan == 0x56 ? (shift ? '|' : '\\') : 0;
+	char c = shift ? shifted[scan] : normal[scan];
+	if(caps && c >= 'a' && c <= 'z' && !shift) c -= 32;
+	else if(caps && c >= 'A' && c <= 'Z' && shift) c += 32;
+	if(ctl && !alt) {
+		if((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return (uint32_t)(toupper(c) - '@');
+		if(c == '[') return 0x1B;
+		if(c == '\\') return 0x1C;
+		if(c == ']') return 0x1D;
+		if(c == '\r') return '\n';
+		if(scan == 0x03) return 0;	/* Ctrl+2 */
+		if(c == '\b') return 0x7F;
+	}
+	return (uint32_t)(unsigned char)c;
+}
+
+static DWORD control_state(void)
+{
+	SDL_Keymod m = SDL_GetModState();
+	DWORD c = 0;
+	if(m & KMOD_SHIFT) c |= SHIFT_PRESSED;
+	if(m & KMOD_LCTRL) c |= LEFT_CTRL_PRESSED;
+	if(m & KMOD_RCTRL) c |= RIGHT_CTRL_PRESSED;
+	if(m & KMOD_LALT) c |= LEFT_ALT_PRESSED;
+	if(m & KMOD_RALT) c |= RIGHT_ALT_PRESSED;
+	if(m & KMOD_CAPS) c |= CAPSLOCK_ON;
+	if(m & KMOD_NUM) c |= NUMLOCK_ON;
+	return c;
+}
+
+static std::atomic<bool> window_ok{false};
+static std::atomic<bool> window_quit{false};
+
+static void draw(uint32_t *px, int pitch_px, const con_snapshot &s, bool blink_on, bool cursor_on)
+{
+	int W = s.w * 9;
+	for(int row = 0; row < s.h; row++) {
+		for(int col = 0; col < s.w; col++) {
+			uint16_t cell = s.cells[row * s.w + col];
+			uint8_t ch = cell & 0xFF, attr = cell >> 8;
+			uint32_t fg = vga_argb[attr & 15];
+			uint32_t bg = vga_argb[(attr >> 4) & (s.blink_enabled ? 7 : 15)];
+			bool hide = s.blink_enabled && (attr & 0x80) && !blink_on;
+			const uint8_t *glyph = vga_font_8x16 + ch * 16;
+			bool line_char = ch >= 0xC0 && ch <= 0xDF;
+			for(int y = 0; y < 16; y++) {
+				uint8_t bits = hide ? 0 : glyph[y];
+				uint32_t *p = px + (row * 16 + y) * pitch_px + col * 9;
+				for(int x = 0; x < 8; x++) p[x] = (bits & (0x80 >> x)) ? fg : bg;
+				p[8] = (line_char && (bits & 1)) ? fg : bg;
+			}
+		}
+	}
+	/* hardware cursor: scan lines from the cursor size, like CGA/VGA */
+	if(cursor_on && s.cursor_visible && s.cx >= 0 && s.cy >= 0 && s.cx < s.w && s.cy < s.h) {
+		int lines = s.cursor_size >= 100 ? 16 : s.cursor_size > 50 ? 16 * s.cursor_size / 100 : 2;
+		if(lines < 1) lines = 1;
+		uint8_t attr = s.cells[s.cy * s.w + s.cx] >> 8;
+		uint32_t fg = vga_argb[attr & 15];
+		for(int y = 16 - lines; y < 16 - (lines == 2 ? 1 : 0); y++) {
+			uint32_t *p = px + (s.cy * 16 + y) * pitch_px + s.cx * 9;
+			for(int x = 0; x < 9; x++) p[x] = fg;
+		}
+	}
+	(void)W;
+}
+
+static void window_thread(int cols, int rows)
+{
+	if(SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+		fprintf(stderr, "msdos: MSDOS_WINDOW: %s, using the terminal\n", SDL_GetError());
+		w32con_window_failed();
+		return;
+	}
+	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+	/* a 640x400 text screen is shown at 4:3, like on a VGA monitor */
+	int win_w = 1280, win_h = 960;
+	SDL_Rect usable;
+	if(SDL_GetDisplayUsableBounds(0, &usable) == 0) {
+		while(win_h > usable.h * 9 / 10 && win_h > 480) { win_w = win_w * 3 / 4; win_h = win_h * 3 / 4; }
+	}
+	SDL_Window *win = SDL_CreateWindow("MS-DOS Player", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+	SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
+	if(win && !ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+	if(!win || !ren) {
+		fprintf(stderr, "msdos: MSDOS_WINDOW: %s, using the terminal\n", SDL_GetError());
+		if(win) SDL_DestroyWindow(win);
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
+		w32con_window_failed();
+		return;
+	}
+	window_ok = true;
+	SDL_Texture *tex = NULL;
+	int tex_w = 0, tex_h = 0;
+	std::vector<uint32_t> pixels;
+	con_snapshot snap, last;
+	bool last_blink = false, last_cursor = false, have_last = false;
+	std::string last_title;
+	const char *dump = getenv("MSDOS_WINDOW_DUMP");	/* testing: save each new frame */
+
+	while(!window_quit) {
+		SDL_Event ev;
+		if(SDL_WaitEventTimeout(&ev, 16)) {
+			do {
+				switch(ev.type) {
+				case SDL_QUIT:
+					w32con_close_event();
+					break;
+				case SDL_KEYDOWN:
+				case SDL_KEYUP: {
+					for(auto &k : keys) {
+						if(k.sc != ev.key.keysym.scancode) continue;
+						DWORD ctrl = control_state();
+						if(k.enh) ctrl |= ENHANCED_KEY;
+						uint32_t ch = key_char(k.vk, k.scan, k.enh, ctrl);
+						w32con_key(ev.type == SDL_KEYDOWN, k.vk, k.scan, ch, ctrl, ev.key.repeat != 0);
+						break;
+					}
+					break;
+				}
+				case SDL_WINDOWEVENT:
+					have_last = false;	/* exposed/resized: redraw */
+					break;
+				default:
+					break;
+				}
+			} while(SDL_PollEvent(&ev));
+		}
+		uint32_t t = SDL_GetTicks();
+		bool blink = (t / 267) % 2 == 0;	/* ~1.9 Hz, like VGA attribute blink */
+		bool cursor = (t / 133) % 2 == 0;	/* cursor blinks twice as fast */
+		w32con_snapshot(snap);
+		if(snap.title != last_title) {
+			SDL_SetWindowTitle(win, snap.title.empty() ? "MS-DOS Player" : snap.title.c_str());
+			last_title = snap.title;
+		}
+		bool changed = !have_last || snap.w != last.w || snap.h != last.h || snap.cells != last.cells ||
+			snap.cx != last.cx || snap.cy != last.cy || snap.cursor_visible != last.cursor_visible ||
+			snap.cursor_size != last.cursor_size || snap.blink_enabled != last.blink_enabled ||
+			blink != last_blink || cursor != last_cursor;
+		if(!changed) continue;
+		if(snap.w * 9 != tex_w || snap.h * 16 != tex_h) {
+			if(tex) SDL_DestroyTexture(tex);
+			tex_w = snap.w * 9;
+			tex_h = snap.h * 16;
+			tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h);
+			pixels.assign((size_t)tex_w * tex_h, 0xFF000000);
+			/* 4:3 for 25 (and 50) line modes, square cells otherwise */
+			int lw = 4 * 120, lh = 3 * 120;
+			if(snap.h != 25 && snap.h != 50 && snap.h != 43) { lw = tex_w; lh = tex_h; }
+			SDL_RenderSetLogicalSize(ren, lw, lh);
+		}
+		draw(pixels.data(), tex_w, snap, blink, cursor);
+		SDL_UpdateTexture(tex, NULL, pixels.data(), tex_w * 4);
+		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+		SDL_RenderClear(ren);
+		SDL_RenderCopy(ren, tex, NULL, NULL);
+		SDL_RenderPresent(ren);
+		if(dump) {
+			SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), tex_w, tex_h, 32, tex_w * 4, SDL_PIXELFORMAT_ARGB8888);
+			if(s) { SDL_SaveBMP(s, dump); SDL_FreeSurface(s); }
+		}
+		last = snap;
+		last_blink = blink;
+		last_cursor = cursor;
+		have_last = true;
+	}
+	if(tex) SDL_DestroyTexture(tex);
+	SDL_DestroyRenderer(ren);
+	SDL_DestroyWindow(win);
+	SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
+bool w32_window_start(int cols, int rows)
+{
+	window_ok = false;
+	std::thread(window_thread, cols, rows).detach();
+	/* wait until the window is up (or failed) so output is not lost */
+	for(int i = 0; i < 500 && !window_ok && w32con_window_pending(); i++) SDL_Delay(10);
+	return window_ok;
+}
+
+void w32_window_stop(void)
+{
+	if(!window_ok) return;
+	/* let the last frame show */
+	SDL_Delay(50);
+	window_quit = true;
+	SDL_Delay(30);
+}
+
+#endif /* HAVE_SDL2 */

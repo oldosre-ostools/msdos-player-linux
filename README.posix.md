@@ -11,8 +11,10 @@ so upstream changes merge with few conflicts.
     make -f Makefile.linux i386        # or i86, v30, i286, i486, all
     ./binary/msdos_i386 GAME.EXE
 
-Requirements: a C++17 compiler (GCC or Clang) and pthreads. Nothing else.
-For a 32-bit host, build on it directly, or use `CXX="g++ -m32"`.
+Requirements: a C++17 compiler (GCC or Clang) and pthreads. SDL2 is
+optional: when `pkg-config` finds it, the build includes the text-mode
+window described below (`make NOSDL=1` leaves it out). For a 32-bit host,
+build on it directly, or use `CXX="g++ -m32"`.
 
 ## Terminal
 
@@ -35,7 +37,27 @@ alone.
   which programs reading port 60h need. Elsewhere a release is synthesised
   right after each press. `MSDOS_KITTY_KEYS=0` disables the protocol.
   `MSDOS_KEYLOG=/path/file` logs every key event, for troubleshooting.
+  Keys pressed with Shift, Ctrl or Alt are wrapped in the modifier's own
+  press and release, so programs that track modifiers through scan codes or
+  the BIOS shift flags (ZZT's Shift+arrow) see them. A lone Alt tap is only
+  visible with the kitty protocol, or in the window (below).
 * The terminal is put back the way it was on exit, also on crashes and kills.
+
+## Text-mode window (optional)
+
+Some programs want a keyboard a terminal cannot fully provide, such as
+QBasic's menus, which open on a bare Alt tap. For those, run with
+
+    MSDOS_WINDOW=1 ./binary/msdos_i386 QBASIC.EXE
+
+and the text screen is drawn in a window instead of the terminal, exactly as
+a VGA shows it: the 9x16 VGA font (with the 9th-column line-drawing
+extension), the VGA palette, blinking attributes and a blinking hardware
+cursor, at 4:3, resizable. Keys arrive with real press and release events
+and PC scan codes, independent of the terminal. `MSDOS_WINDOW=80x50` picks
+another text size. The window is never opened unless you ask for it; without
+a graphical session (no `DISPLAY`/`WAYLAND_DISPLAY`) the terminal is used.
+The keyboard map assumes a US layout for the characters typed.
 
 ## Drives
 
@@ -80,8 +102,8 @@ When stdout is redirected (`msdos prog.exe > out.txt`, or a pipe), DOS
 * Serial ports (`SUPPORT_UART`), printers (np21 printer emulation), VDDs.
 * Embedding a program into the executable (`-c`).
 * Mouse input in the terminal.
-* Graphics modes and sound: planned as an SDL window, using DOSBox's VGA
-  and Sound Blaster code.
+* Graphics modes and sound: planned for the SDL window, using DOSBox's
+  VGA and Sound Blaster code.
 
 ## Tests
 
