@@ -556,7 +556,9 @@ bool in_iret_table(int num);
 	np21w printer emulation
 ---------------------------------------------------------------------------- */
 
+#ifdef _WIN32
 #define SUPPORT_NP21W_PRINTER
+#endif
 
 #ifdef SUPPORT_NP21W_PRINTER
 #define SUPPORT_PRINT_ESCP

@@ -2175,6 +2175,7 @@ BOOL MyScrollScreen(HANDLE hConsoleOutput, PSMALL_RECT lpScrollRectangle, INT iL
 		CHAR_INFO fill = {' ', attribute};
 		ScrollConsoleScreenBuffer(hConsoleOutput, lpScrollRectangle, NULL, dest, &fill);
 	}
+	return TRUE;
 }
 
 #else
@@ -4114,6 +4115,7 @@ DWORD WINAPI vram_thread(LPVOID)
 
 long get_section_in_exec_file(FILE *fp, const char *name)
 {
+#ifdef _WIN32
 	UINT8 header[0x400];
 	
 	long position = ftell(fp);
@@ -4138,6 +4140,9 @@ long get_section_in_exec_file(FILE *fp, const char *name)
 	} catch(...) {
 	}
 	return(0);
+#else
+	return(0); // non-PE host executable: no embedded command file
+#endif
 }
 
 #if 0
@@ -4738,6 +4743,10 @@ void switch_alt_buffer()
 
 int main(int argc, char *argv[], char *envp[])
 {
+#ifndef _WIN32
+	// present a Windows-style environment (drive-letter paths, no host PATH)
+	envp = w32_startup(argc, argv, envp);
+#endif
 	is_nt_40_or_later = is_greater_windows_version( 4, 0, 0, 0);
 	is_win2k_or_later = is_greater_windows_version( 5, 0, 0, 0);
 	is_winxp_or_later = is_greater_windows_version( 5, 1, 0, 0);
@@ -4785,7 +4794,11 @@ int main(int argc, char *argv[], char *envp[])
 	char path[MAX_PATH], full[MAX_PATH], *name = NULL;
 
 	glyph_char = active_code_page == 437;
+#ifdef _WIN32
 	if(is_win10_or_later) use_vt = true;
+#endif
+	// on POSIX the compat console is a full screen buffer, so the native
+	// (non-VT) console path is used; -vt still toggles it for testing
 	
 	if(!is_win2k_or_later) {
 		old_error_mode = SetErrorMode(SEM_FAILCRITICALERRORS);
@@ -5227,6 +5240,7 @@ int main(int argc, char *argv[], char *envp[])
 	}
 	if(convert_cmd_file) {
 		retval = EXIT_FAILURE;
+#ifdef _WIN32
 		if(name != NULL/* && _stricmp(name, "msdos.exe") == 0*/) {
 			FILE *fp = NULL, *fs = NULL, *fo = NULL;
 			int data;
@@ -5462,6 +5476,9 @@ int main(int argc, char *argv[], char *envp[])
 				fclose(fo);
 			}
 		}
+#else
+		fprintf(stderr, "Embedding a command file is not supported on this platform yet\n");
+#endif
 		if(!is_win2k_or_later) {
 			SetErrorMode(old_error_mode);
 		}
@@ -12526,7 +12543,8 @@ inline void pcbios_int_10h_10h()
 		}
 		break;
 	case 0x03:
-		mem[0x465] &= ~0x20 | (CPU_BL << 5);
+		// BL=0: bright backgrounds, BL=1: blink (the old expression could only clear the bit)
+		mem[0x465] = (mem[0x465] & ~0x20) | ((CPU_BL & 1) << 5);
 		break;
 	case 0x07:
 		CPU_BH = vga_attrib_regs[CPU_BL & 31];
@@ -26036,7 +26054,13 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 	} else {
 		*(UINT16 *)(mem + 0x463) = 0x3d4; // CGA/EGA/VGA
 	}
+#ifdef _WIN32
 	*(UINT8  *)(mem + 0x465) = 0x09;
+#else
+	// the POSIX console renders blinking, so start like a VGA BIOS in mode 3
+	*(UINT8  *)(mem + 0x465) = 0x29;
+	w32_console_set_blink_source(mem + 0x465, 0x20);
+#endif
 	*(UINT32 *)(mem + 0x46c) = get_ticks_since_midnight();
 	*(UINT16 *)(mem + 0x472) = 0x4321; // preserve memory in cpu reset
 	*(UINT8  *)(mem + 0x475) = msdos_get_total_hard_drives();

@@ -522,8 +522,10 @@ int refresh_count = 0;
 
 // SIO
 
+#ifdef _WIN32
 #define SUPPORT_UART
 #define SUPPORT_FOSSIL
+#endif
 
 #define SIO_BUFFER_SIZE 4096
 
@@ -779,7 +781,7 @@ PAIR32 dos_get_device(const char* name);
 #define SUPPORT_XMS
 //#define SUPPORT_HMA
 #endif
-#if defined(HAS_I386) && (defined(__i386__) || defined(_M_IX86))
+#if defined(HAS_I386) && (defined(__i386__) || defined(_M_IX86)) && defined(_WIN32)
 // VDDs could work on x86-64 but none exist
 #define SUPPORT_VDD
 #endif
