@@ -26,3 +26,21 @@ jobs:
         name: mingw
         path: ./binary
 
+
+  linux:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@master
+    - name: make all (x86-64)
+      run: make -f Makefile.linux -j2 all
+    - uses: actions/upload-artifact@master
+      with:
+        name: linux-x86_64
+        path: |
+          ./binary/msdos_i86
+          ./binary/msdos_v30
+          ./binary/msdos_i286
+          ./binary/msdos_i386
+          ./binary/msdos_i486

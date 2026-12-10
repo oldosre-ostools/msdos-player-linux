@@ -537,20 +537,34 @@ static void render_locked(bool force_cursor)
 			if(tx >= term_cols) tx = -1;	/* pending wrap: reposition next time */
 		}
 	}
-	o += "\x1b[0m";
+	bool cells_sent = (tx != -1 || ty != -1);
 	/* cursor */
-	if(cursor_info.bVisible && cur_y < vis_rows && cur_x < vis_cols) {
+	static int last_cx = -1, last_cy = -1, last_shape = -1;
+	static bool last_vis = false;
+	bool vis = cursor_info.bVisible && cur_y < vis_rows && cur_x < vis_cols;
+	int shape = cursor_info.dwSize > 50 ? 1 : 3;
+	bool cursor_changed = vis != last_vis || cur_x != last_cx || cur_y != last_cy || (vis && shape != last_shape);
+	if(!cells_sent && !cursor_changed && !force_cursor && o.size() == strlen("\x1b[?2026h\x1b[?25l")) {
+		dirty = false;	/* nothing to send */
+		return;
+	}
+	o += "\x1b[0m";
+	if(cur_y < vis_rows && cur_x < vis_cols) {
 		char b[40];
-		snprintf(b, sizeof(b), "\x1b[%d;%dH\x1b[%d q\x1b[?25h", origin_row + cur_y + 1, cur_x + 1, cursor_info.dwSize > 50 ? 1 : 3);
-		o += b;
-	} else if(cur_y < vis_rows && cur_x < vis_cols) {
-		char b[24];
 		snprintf(b, sizeof(b), "\x1b[%d;%dH", origin_row + cur_y + 1, cur_x + 1);
 		o += b;
 	}
+	if(vis) {
+		char b[24];
+		snprintf(b, sizeof(b), "\x1b[%d q\x1b[?25h", shape);
+		o += b;
+	}
 	o += "\x1b[?2026l";
-	(void)force_cursor;
 	tty_write(o);
+	last_cx = cur_x;
+	last_cy = cur_y;
+	last_vis = vis;
+	last_shape = shape;
 	dirty = false;
 }
 
@@ -1310,6 +1324,16 @@ static void push_key(bool down, WORD vk, WORD scan, uint32_t ch, DWORD ctrl, WOR
 	if(down && ch == 3 && (in_mode & ENABLE_PROCESSED_INPUT)) {
 		raise_ctrl_event(CTRL_C_EVENT);
 		return;
+	}
+	static FILE *keylog = NULL;
+	static bool keylog_checked = false;
+	if(!keylog_checked) {
+		keylog_checked = true;
+		if(const char *p = getenv("MSDOS_KEYLOG")) keylog = ::fopen(p, "a");
+	}
+	if(keylog) {
+		fprintf(keylog, "%s vk=%02X scan=%02X ch=%04X ctrl=%04X\n", down ? "down" : "up  ", vk, scan, ch, ctrl);
+		fflush(keylog);
 	}
 	INPUT_RECORD r;
 	memset(&r, 0, sizeof(r));

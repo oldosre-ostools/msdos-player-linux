@@ -14,7 +14,7 @@ WARN = -Wall -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-funct
        -Wno-format-overflow -Wno-format-truncation -Wno-stringop-truncation \
        -Wno-class-memaccess
 COMMON = -fshort-wchar -fno-strict-aliasing -fno-omit-frame-pointer -fpermissive \
-         -D_MBCS -DNDEBUG -D_MT -D_MB_MAP_DIRECT -I. -Icompat/win32 -Icompat
+         -D_MBCS -DNDEBUG -D_MT -D_MB_MAP_DIRECT -D_FILE_OFFSET_BITS=64 -I. -Icompat/win32 -Icompat
 ifdef DEBUG
 OPT = -Og -g
 else
