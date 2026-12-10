@@ -1,0 +1,66 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {"major": 3, "minor": 21, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "Native release (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}
+    },
+    {
+      "name": "debug",
+      "displayName": "Native debug (Ninja)",
+      "inherits": "default",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}
+    },
+    {
+      "name": "all-cpus",
+      "displayName": "Native release, every CPU variant",
+      "inherits": "default",
+      "cacheVariables": {"MSDOS_CPUS": "all"}
+    },
+    {
+      "name": "mingw-x86",
+      "displayName": "Windows 32-bit, MinGW-w64 cross build",
+      "inherits": "default",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/mingw-w64-i686.cmake",
+      "cacheVariables": {"MSDOS_CPUS": "all"}
+    },
+    {
+      "name": "mingw-x64",
+      "displayName": "Windows 64-bit, MinGW-w64 cross build",
+      "inherits": "default",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/mingw-w64-x86_64.cmake",
+      "cacheVariables": {"MSDOS_CPUS": "all"}
+    },
+    {
+      "name": "vs-x86",
+      "displayName": "Visual Studio 2022, Win32",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "Win32",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {"MSDOS_CPUS": "all"},
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"}
+    },
+    {
+      "name": "vs-x64",
+      "displayName": "Visual Studio 2022, x64",
+      "inherits": "vs-x86",
+      "architecture": "x64"
+    }
+  ],
+  "buildPresets": [
+    {"name": "default", "configurePreset": "default"},
+    {"name": "debug", "configurePreset": "debug"},
+    {"name": "all-cpus", "configurePreset": "all-cpus"},
+    {"name": "mingw-x86", "configurePreset": "mingw-x86"},
+    {"name": "mingw-x64", "configurePreset": "mingw-x64"},
+    {"name": "vs-x86", "configurePreset": "vs-x86", "configuration": "Release"},
+    {"name": "vs-x64", "configurePreset": "vs-x64", "configuration": "Release"}
+  ],
+  "testPresets": [
+    {"name": "default", "configurePreset": "default", "output": {"outputOnFailure": true}}
+  ]
+}

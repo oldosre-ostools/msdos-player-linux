@@ -222,19 +222,10 @@ typedef const GUID *LPCGUID;
 #define MAKELONG(a, b) ((LONG)(((WORD)(((DWORD_PTR)(a)) & 0xffff)) | ((DWORD)((WORD)(((DWORD_PTR)(b)) & 0xffff))) << 16))
 #define RGB(r,g,b) ((COLORREF)(((BYTE)(r)|((WORD)((BYTE)(g))<<8))|(((DWORD)(BYTE)(b))<<16)))
 
+/* min/max: msdos.cpp defines its own (as it must with MinGW's windows.h) */
 #ifndef __cplusplus
 #define min(a,b) (((a) < (b)) ? (a) : (b))
 #define max(a,b) (((a) > (b)) ? (a) : (b))
-#else
-/* windows.h defines these as macros; msdos.cpp relies on mixed-type use */
-#ifndef NOMINMAX
-#ifndef min
-#define min(a,b) (((a) < (b)) ? (a) : (b))
-#endif
-#ifndef max
-#define max(a,b) (((a) > (b)) ? (a) : (b))
-#endif
-#endif
 #endif
 
 #define ZeroMemory(p, n) memset((p), 0, (n))

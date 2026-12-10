@@ -8,13 +8,14 @@ so upstream changes merge with few conflicts.
 
 ## Building
 
-    make -f Makefile.linux i386        # or i86, v30, i286, i486, all
-    ./binary/msdos_i386 GAME.EXE
+    cmake -B build
+    cmake --build build -j
+    ./build/bin/msdos_i386 GAME.EXE
 
-Requirements: a C++17 compiler (GCC or Clang) and pthreads. SDL2 is
+Requirements: CMake, a C++17 compiler (GCC or Clang) and pthreads. SDL2 is
 optional: when `pkg-config` finds it, the build includes the text-mode
-window described below (`make NOSDL=1` leaves it out). For a 32-bit host,
-build on it directly, or use `CXX="g++ -m32"`.
+window described below (`-DMSDOS_WINDOW=OFF` leaves it out). 32-bit hosts
+build the same way. See `BUILDING.md` for CPU variants and other options.
 
 ## Terminal
 
@@ -48,7 +49,7 @@ alone.
 Some programs want a keyboard a terminal cannot fully provide, such as
 QBasic's menus, which open on a bare Alt tap. For those, run with
 
-    MSDOS_WINDOW=1 ./binary/msdos_i386 QBASIC.EXE
+    MSDOS_WINDOW=1 ./build/bin/msdos_i386 QBASIC.EXE
 
 and the text screen is drawn in a window instead of the terminal, exactly as
 a VGA shows it: the 9x16 VGA font (with the 9th-column line-drawing

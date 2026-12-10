@@ -3,44 +3,57 @@ name: C/C++ CI
 on: [push, pull_request]
 
 jobs:
-  build:
-
+  windows:
     runs-on: windows-latest
-    
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [vs-x86, vs-x64]
     steps:
-    - uses: actions/checkout@master
-    - run: mkdir -p binary
-      working-directory: .
-    - name: make i86
-      run: make -f Makefile.mingw i86
-    - name: make v30
-      run: make -f Makefile.mingw v30
-    - name: make i286
-      run: make -f Makefile.mingw i286
-    - name: make i386
-      run: make -f Makefile.mingw i386
-    - name: make i486
-      run: make -f Makefile.mingw i486
-    - uses: actions/upload-artifact@master
+    - uses: actions/checkout@v4
+    - name: configure
+      run: cmake --preset ${{ matrix.preset }}
+    - name: build
+      run: cmake --build --preset ${{ matrix.preset }} --parallel
+    - uses: actions/upload-artifact@v4
       with:
-        name: mingw
-        path: ./binary
+        name: msvc-${{ matrix.preset }}
+        path: build/${{ matrix.preset }}/bin/Release/
 
+  mingw:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [mingw-x86, mingw-x64]
+    steps:
+    - uses: actions/checkout@v4
+    - name: install
+      run: sudo apt-get update && sudo apt-get install -y ninja-build g++-mingw-w64-i686 g++-mingw-w64-x86-64
+    - name: configure
+      run: cmake --preset ${{ matrix.preset }}
+    - name: build
+      run: cmake --build --preset ${{ matrix.preset }} --parallel
+    - uses: actions/upload-artifact@v4
+      with:
+        name: ${{ matrix.preset }}
+        path: build/${{ matrix.preset }}/bin/
 
   linux:
-
     runs-on: ubuntu-latest
-
     steps:
-    - uses: actions/checkout@master
-    - name: make all (x86-64)
-      run: make -f Makefile.linux -j2 all
-    - uses: actions/upload-artifact@master
+    - uses: actions/checkout@v4
+    - name: install
+      run: |
+        sudo apt-get update && sudo apt-get install -y ninja-build libsdl2-dev nasm
+        pip install pyte
+    - name: configure
+      run: cmake --preset default
+    - name: build
+      run: cmake --build --preset default --parallel
+    - name: test
+      run: ctest --preset default
+    - uses: actions/upload-artifact@v4
       with:
         name: linux-x86_64
-        path: |
-          ./binary/msdos_i86
-          ./binary/msdos_v30
-          ./binary/msdos_i286
-          ./binary/msdos_i386
-          ./binary/msdos_i486
+        path: build/default/bin/

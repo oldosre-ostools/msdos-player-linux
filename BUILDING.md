@@ -1,0 +1,72 @@
+# Building MS-DOS Player
+
+The build is CMake (3.16 or newer; presets need 3.21) for every platform:
+Windows with Visual Studio or MinGW-w64, and Linux or other POSIX systems.
+
+## Quick start
+
+    cmake -B build
+    cmake --build build -j
+
+Executables land in `build/bin/` (`build/bin/Release/` with Visual Studio).
+The default build type is Release.
+
+With presets (`cmake --list-presets`):
+
+| Preset      | Builds                                                    |
+|-------------|-----------------------------------------------------------|
+| `default`   | native release, Ninja                                     |
+| `debug`     | native debug, Ninja                                       |
+| `all-cpus`  | native release, every CPU variant                         |
+| `vs-x86`    | Visual Studio 2022, Win32, every variant + ntvdm          |
+| `vs-x64`    | Visual Studio 2022, x64, every variant                    |
+| `mingw-x86` | 32-bit Windows from Linux (MinGW-w64), every variant + ntvdm |
+| `mingw-x64` | 64-bit Windows from Linux (MinGW-w64), every variant      |
+
+    cmake --preset mingw-x86 && cmake --build --preset mingw-x86
+
+## What gets built
+
+Each emulated CPU is its own executable, `msdos_<cpu>`:
+
+* MAME cores: `i86 i186 v30 i286 i386 i486 pentium mediagx pentium_pro
+  pentium_mmx pentium2 pentium3 pentium4`. `MSDOS_CPUS` picks them
+  (default `i86;v30;i286;i386;i486`, or `all`):
+
+      cmake -B build -DMSDOS_CPUS="i286;i386"
+
+* `msdos_ia32`: the Neko Project 21/W IA-32 core (`MSDOS_IA32`, on by
+  default). Its sources are Shift-JIS; the build tells the compiler so.
+* `ntvdm.exe`: the VDD helper, 32-bit Windows only (`MSDOS_NTVDM`, on by
+  default there).
+
+## Options
+
+| Option            | Default | Meaning                                        |
+|-------------------|---------|------------------------------------------------|
+| `MSDOS_CPUS`      | 5 CPUs  | CPU variants, `;`-separated, or `all`          |
+| `MSDOS_IA32`      | `ON`    | build `msdos_ia32`                             |
+| `MSDOS_NTVDM`     | Win32   | build `ntvdm.exe`                              |
+| `MSDOS_WINDOW`    | `AUTO`  | POSIX: SDL2 text-mode window (`AUTO/ON/OFF`)   |
+| `MSDOS_DEBUGGER`  | `OFF`   | built-in debugger (`USE_DEBUGGER`)             |
+| `MSDOS_DEBUG_LOG` | `OFF`   | debug log (`ENABLE_DEBUG_LOG`)                 |
+
+## Platform notes
+
+* **Visual Studio**: static runtime (`/MT`), as the old projects used. The
+  Vista manifest is embedded.
+* **MinGW-w64**: statically linked (`-static`); the manifest goes in as a
+  resource. Toolchain files for cross builds are in `cmake/toolchains/`.
+* **POSIX**: the Win32 functions the emulator uses come from `compat/`;
+  see `README.posix.md`. SDL2 (found with `pkg-config`) adds the optional
+  text-mode window. A 32-bit build works on 32-bit hosts as is.
+
+The old Visual C++ 6 projects (used for Windows 9x-compatible release
+builds) are gone: no current CMake generator targets VC6.
+
+## Tests
+
+On POSIX, `ctest` runs DOS test programs in a pseudo-terminal and checks
+the screen (needs `nasm`, and Python with `pip install pyte`):
+
+    ctest --test-dir build --output-on-failure
