@@ -44,6 +44,9 @@ bool sound_io_write(unsigned port, uint8_t val, sound_time now);
 
 // PC speaker: port 61h bits 0-1 and counter 2's mode, count and start
 void sound_speaker(sound_time now, int port61, int pit2_mode, unsigned pit2_count, sound_time pit2_start, bool pit2_running);
+// true when the mixer plays the speaker (an audio device is open); msdos.cpp's
+// own beep code (Windows waveOut) then stays quiet
+bool sound_owns_speaker();
 
 // host side: called by the audio backend for 'frames' stereo frames
 void sound_pull(int16_t *out, int frames);

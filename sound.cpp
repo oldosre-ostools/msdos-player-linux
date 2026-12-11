@@ -16,7 +16,8 @@ extern "C" {
 #include "nuked_opl3/opl3.h"
 }
 
-#ifndef _WIN32
+#if !defined(_WIN32) || defined(MSDOS_SDL_AUDIO)
+#define USE_SDL_AUDIO
 // compat/w32_audio.cpp (SDL2)
 bool w32_audio_open(int rate, void (*pull)(int16_t *out, int frames));
 void w32_audio_close();
@@ -91,8 +92,8 @@ void sound_pull(int16_t *out, int frames)
 	memset(out + n * 2, 0, (frames - n) * 4);
 }
 
-#ifdef _WIN32
-// waveOut, fed from the CPU thread
+#ifndef USE_SDL_AUDIO
+// waveOut, fed from the CPU thread (Windows builds without SDL2)
 #define WO_BUFS		4
 #define WO_FRAMES	1024
 static HWAVEOUT wo = NULL;
@@ -243,7 +244,6 @@ static int spk_level(const spk_state &s, sound_time t)
 
 void sound_speaker(sound_time now, int port61, int pit2_mode, unsigned pit2_count, sound_time pit2_start, bool pit2_running)
 {
-#ifndef _WIN32	// Windows plays the speaker through msdos.cpp's beep code
 	spk_state s = { now, port61, pit2_mode, pit2_count, pit2_start, pit2_running };
 	if(port61 & 2) {
 		spk_used = true;
@@ -251,9 +251,11 @@ void sound_speaker(sound_time now, int port61, int pit2_mode, unsigned pit2_coun
 	if(spk_head - spk_tail < SPK_EVENTS) {
 		spk_ev[spk_head++ % SPK_EVENTS] = s;
 	}
-#else
-	(void)now; (void)port61; (void)pit2_mode; (void)pit2_count; (void)pit2_start; (void)pit2_running;
-#endif
+}
+
+bool sound_owns_speaker()
+{
+	return host_open;
 }
 
 // average speaker level over [t0, t1), in -1..1 around the resting level

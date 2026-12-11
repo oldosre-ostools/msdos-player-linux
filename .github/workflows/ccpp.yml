@@ -8,11 +8,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [vs-x86, vs-x64]
+        include:
+          - { preset: vs-x86, triplet: x86-windows-static }
+          - { preset: vs-x64, triplet: x64-windows-static }
     steps:
     - uses: actions/checkout@v4
+    - name: SDL2 (vcpkg, static like the C runtime)
+      run: vcpkg install sdl2:${{ matrix.triplet }}
     - name: configure
-      run: cmake --preset ${{ matrix.preset }}
+      run: cmake --preset ${{ matrix.preset }} -DMSDOS_WINDOW=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
     - name: build
       run: cmake --build --preset ${{ matrix.preset }} --parallel
     - uses: actions/upload-artifact@v4
@@ -40,8 +44,9 @@ jobs:
           mingw-w64-${{ matrix.env }}-toolchain
           mingw-w64-${{ matrix.env }}-cmake
           mingw-w64-${{ matrix.env }}-ninja
+          mingw-w64-${{ matrix.env }}-SDL2
     - name: configure
-      run: cmake -B build -G Ninja
+      run: cmake -B build -G Ninja -DMSDOS_WINDOW=ON
     - name: build
       run: cmake --build build --parallel
     - uses: actions/upload-artifact@v4

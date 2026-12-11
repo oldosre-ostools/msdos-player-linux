@@ -21,10 +21,12 @@
 
 #ifdef HAVE_SDL2
 
-#include "w32_internal.h"
-#include "w32_console_internal.h"
+#include "host_window.h"
 #include "../vga_font.h"
+#define SDL_MAIN_HANDLED	/* main() stays the program's own */
 #include <SDL.h>
+#include <ctype.h>
+#include <stdio.h>
 #include <thread>
 #include <atomic>
 
@@ -185,6 +187,7 @@ static bool win_text = false;	/* MSDOS_WINDOW: text is shown when no graphics */
    otherwise the window exists for a graphics mode only */
 static void window_thread(bool text)
 {
+	SDL_SetMainReady();
 	if(SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
 		fprintf(stderr, "msdos: window: %s%s\n", SDL_GetError(), text ? ", using the terminal" : "");
 		if(text) w32con_window_failed();
@@ -336,6 +339,12 @@ static void stop(void)
 {
 	if(!win_running) return;
 	window_quit = true;
+	if(win_thread && win_thread->get_id() == std::this_thread::get_id()) {
+		/* closing the window ends the program from the window thread */
+		win_thread->detach();
+		win_running = false;
+		return;
+	}
 	if(win_thread && win_thread->joinable()) win_thread->join();
 	delete win_thread;
 	win_thread = NULL;

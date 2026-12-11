@@ -86,7 +86,9 @@ The VGA is emulated the way the hardware works rather than per BIOS mode:
   palettes, display pages and the DAC functions work through INT 10h.
 
 Graphics modes need a graphical session (`DISPLAY`/`WAYLAND_DISPLAY`, or
-`SDL_VIDEODRIVER`) and a build with SDL2. With them, conventional memory
+`SDL_VIDEODRIVER`) and a build with SDL2. Windows builds with SDL2 have
+the same window (see BUILDING.md): it shows the graphics modes, and with
+`MSDOS_WINDOW=1` mirrors the console, whose input it shares. With them, conventional memory
 ends at A0000h (640 KB) as on a PC, because A0000h-AFFFFh is video memory.
 Without them, or with `MSDOS_GRAPHICS=0`, graphics mode sets are ignored
 and conventional memory reaches up to B8000h (736 KB) as before.

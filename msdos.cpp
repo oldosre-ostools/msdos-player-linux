@@ -9,6 +9,7 @@
 #include "msdos.h"
 #include "vga.h"
 #include "sound.h"
+#include "host.h"
 
 void exit_handler();
 
@@ -4096,8 +4097,18 @@ BOOL WINAPI ctrl_handler(DWORD dwCtrlType)
 	return FALSE;
 }
 
+#ifdef _WIN32
+static void window_closed()
+{
+	ctrl_handler(CTRL_CLOSE_EVENT);	// like closing the console
+}
+#endif
+
 void exit_handler()
 {
+#ifdef _WIN32
+	w32_window_shutdown();
+#endif
 	if(temp_file_created) {
 		MyDeleteFileA(temp_file_path);
 		temp_file_created = false;
@@ -4774,10 +4785,9 @@ int main(int argc, char *argv[], char *envp[])
 #ifndef _WIN32
 	// present a Windows-style environment (drive-letter paths, no host PATH)
 	envp = w32_startup(argc, argv, envp);
-#ifndef _WIN32
+#endif
+	// graphics modes in a window (SDL2)
 	vga_enabled = w32_graphics_available() != 0;
-#endif
-#endif
 	is_nt_40_or_later = is_greater_windows_version( 4, 0, 0, 0);
 	is_win2k_or_later = is_greater_windows_version( 5, 0, 0, 0);
 	is_winxp_or_later = is_greater_windows_version( 5, 1, 0, 0);
@@ -5634,6 +5644,10 @@ int main(int argc, char *argv[], char *envp[])
 		_set_invalid_parameter_handler((_invalid_parameter_handler)ignore_invalid_parameters);
 #endif
 		SetConsoleCtrlHandler(ctrl_handler, TRUE);
+#ifdef _WIN32
+		// MSDOS_WINDOW: the console mirrored in a window
+		w32_window_startup(window_closed);
+#endif
 		
 		if(screen_size_changed) {
 			change_console_size(scr_width, scr_height);
@@ -12210,11 +12224,7 @@ int get_default_char_height()
 
 void pcbios_graphics_window(bool show)
 {
-#ifndef _WIN32
 	w32_graphics_show(show ? vga_render : NULL);
-#else
-	(void)show;
-#endif
 }
 
 void pcbios_set_graphics_mode(int mode, bool clear)
@@ -26476,6 +26486,7 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 	}
 #ifdef _WIN32
 	*(UINT8  *)(mem + 0x465) = 0x09;
+	w32_console_set_blink_source(mem + 0x465, 0x20);	// for the window
 #else
 	// the POSIX console renders blinking, so start like a VGA BIOS in mode 3
 	*(UINT8  *)(mem + 0x465) = 0x29;
@@ -29916,6 +29927,10 @@ void CALLBACK WaveOutProc(HWAVEOUT hWaveOut, UINT msg, DWORD_PTR dwInstance, DWO
 void beep_update()
 {
 	double freq = 0;
+	
+	if(sound_owns_speaker()) {
+		return;	// the sound mixer plays the speaker
+	}
 	
 	if((system_port & 3) == 3 && pit[2].mode == 3) {
 		if(!pit[2].low_write && !pit[2].high_write) {

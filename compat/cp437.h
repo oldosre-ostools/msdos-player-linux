@@ -4,9 +4,7 @@
 	cp437_glyph[] is what the byte looks like on a real PC screen:
 	the control range 0x00-0x1F and 0x7F render as the familiar
 	smileys, card suits, arrows and the house, exactly like the
-	VGA ROM font. cp437_text[] is the same but keeps 0x00-0x1F and
-	0x7F as C0 controls, which is what MultiByteToWideChar(437, 0)
-	returns on Windows.
+	VGA ROM font.
 */
 
 #ifndef CP437_H

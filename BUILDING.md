@@ -42,6 +42,29 @@ Each emulated CPU is its own executable, `msdos_<cpu>`:
 * `ntvdm.exe`: the VDD helper, 32-bit Windows only (`MSDOS_NTVDM`, on by
   default there).
 
+## SDL2 (window and audio)
+
+With SDL2, graphics modes open a window, `MSDOS_WINDOW=1` shows text modes
+in one too, and sound goes out through SDL (Windows without SDL2 uses
+waveOut and has no window). CMake looks for SDL's own CMake package first,
+then pkg-config; `-DMSDOS_WINDOW=ON` makes it required, `OFF` leaves it out.
+
+* **Linux, macOS**: the distribution's SDL2 development package
+  (`libsdl2-dev`, `SDL2-devel`, `brew install sdl2`).
+* **Visual Studio**: `vcpkg install sdl2:x64-windows-static` (or
+  `x86-windows-static`), then configure with
+  `-DCMAKE_TOOLCHAIN_FILE=<vcpkg>/scripts/buildsystems/vcpkg.cmake
+  -DVCPKG_TARGET_TRIPLET=x64-windows-static`. The static triplet matches
+  the static C runtime and gives a single `msdos.exe`.
+* **MSYS2**: `pacman -S mingw-w64-clang-x86_64-SDL2` (or the package for
+  your environment).
+* **MinGW cross builds**: unpack SDL's `SDL2-devel-<version>-mingw.tar.gz`
+  and pass `-DCMAKE_PREFIX_PATH=<dir>/x86_64-w64-mingw32` (or `i686-…`).
+
+On Windows SDL2 is linked statically when the package has a static library
+(`MSDOS_SDL2_STATIC`, default ON); otherwise `SDL2.dll` is copied next to
+the programs.
+
 Every executable includes the Sound Blaster 16 / OPL3 emulation
 (`sound.cpp`, with Nuked OPL3 in `nuked_opl3/`, LGPL 2.1 or later). Audio
 goes out through SDL2 on POSIX and waveOut on Windows.

@@ -13,7 +13,7 @@
 #                     Each variant is its own executable, msdos_<cpu>.
 #   MSDOS_IA32        also build msdos_ia32 (Neko Project 21/W CPU core, ON)
 #   MSDOS_NTVDM       build the ntvdm helper (32-bit Windows only)
-#   MSDOS_WINDOW      SDL2 text-mode window on POSIX (AUTO, ON, OFF)
+#   MSDOS_WINDOW      SDL2: window for graphics/text modes and audio (AUTO, ON, OFF)
 #   MSDOS_DEBUGGER    built-in debugger (USE_DEBUGGER)
 #   MSDOS_DEBUG_LOG   debug log (ENABLE_DEBUG_LOG)
 
@@ -41,7 +41,8 @@ else()
 endif()
 
 option(MSDOS_IA32 "Build msdos_ia32 with the Neko Project 21/W CPU core" ON)
-set(MSDOS_WINDOW AUTO CACHE STRING "SDL2 text-mode window on POSIX (AUTO, ON, OFF)")
+set(MSDOS_WINDOW AUTO CACHE STRING "SDL2: window for graphics/text modes and audio (AUTO, ON, OFF)")
+option(MSDOS_SDL2_STATIC "Windows: link SDL2 statically where the package offers it (one msdos.exe, no SDL2.dll)" ON)
 set_property(CACHE MSDOS_WINDOW PROPERTY STRINGS AUTO ON OFF)
 option(MSDOS_DEBUGGER "Build with the built-in debugger" OFF)
 option(MSDOS_DEBUG_LOG "Build with the debug log" OFF)
@@ -146,6 +147,8 @@ if(MSDOS_WIN32)
 	endif()
 	if(MSDOS_MINGW)
 		target_link_options(msdos_platform INTERFACE -mconsole -static -static-libgcc -static-libstdc++)
+		# release builds without symbols (a static SDL2 brings megabytes of them)
+		target_link_options(msdos_platform INTERFACE $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:-s>)
 		# the manifest goes in as a resource. windres is run directly: CMake's
 		# RC support assumes rc.exe syntax when it does not see Windows as the
 		# platform (MSYS environment), which windres rejects.
@@ -192,21 +195,66 @@ else()
 	target_compile_features(msdos_platform PUBLIC cxx_std_17)
 	target_link_libraries(msdos_platform PUBLIC msdos_options Threads::Threads)
 
-	if(NOT MSDOS_WINDOW STREQUAL "OFF")
-		find_package(PkgConfig QUIET)
-		if(PKG_CONFIG_FOUND)
-			pkg_check_modules(SDL2 IMPORTED_TARGET sdl2)
-		endif()
-		if(SDL2_FOUND)
-			target_compile_definitions(msdos_platform PRIVATE HAVE_SDL2)
-			target_link_libraries(msdos_platform PRIVATE PkgConfig::SDL2)
-			message(STATUS "MSDOS_WINDOW: SDL2 ${SDL2_VERSION}, text-mode window enabled")
-		elseif(MSDOS_WINDOW STREQUAL "ON")
-			message(FATAL_ERROR "MSDOS_WINDOW=ON but SDL2 was not found (pkg-config sdl2)")
-		else()
-			message(STATUS "MSDOS_WINDOW: SDL2 not found, building without the window")
+endif()
+
+# ---------------------------------------------------------------------------
+# SDL2: the window for graphics modes (and MSDOS_WINDOW text), and audio
+# ---------------------------------------------------------------------------
+
+set(MSDOS_SDL2_TARGET "")
+if(NOT MSDOS_WINDOW STREQUAL "OFF")
+	# SDL's CMake package (vcpkg, SDL's development packages, MSYS2, most
+	# Linux distributions), else pkg-config
+	find_package(SDL2 CONFIG QUIET)
+	if(SDL2_FOUND)
+		if(MSDOS_SDL2_STATIC AND MSDOS_WIN32 AND TARGET SDL2::SDL2-static)
+			set(MSDOS_SDL2_TARGET SDL2::SDL2-static)
+		elseif(TARGET SDL2::SDL2)
+			set(MSDOS_SDL2_TARGET SDL2::SDL2)
+		elseif(TARGET SDL2::SDL2-static)
+			set(MSDOS_SDL2_TARGET SDL2::SDL2-static)
 		endif()
 	endif()
+	# (cross builds: only with pkg-config pointed at the target, else it
+	# reports the build machine's SDL2)
+	if(NOT MSDOS_SDL2_TARGET AND (NOT CMAKE_CROSSCOMPILING OR DEFINED ENV{PKG_CONFIG_LIBDIR} OR DEFINED ENV{PKG_CONFIG_SYSROOT_DIR}))
+		find_package(PkgConfig QUIET)
+		if(PKG_CONFIG_FOUND)
+			pkg_check_modules(SDL2PC IMPORTED_TARGET sdl2)
+			if(SDL2PC_FOUND)
+				set(MSDOS_SDL2_TARGET PkgConfig::SDL2PC)
+				set(SDL2_VERSION ${SDL2PC_VERSION})
+			endif()
+		endif()
+	endif()
+	if(MSDOS_SDL2_TARGET)
+		message(STATUS "MSDOS_WINDOW: SDL2 ${SDL2_VERSION} (${MSDOS_SDL2_TARGET}): window and audio enabled")
+	elseif(MSDOS_WINDOW STREQUAL "ON")
+		message(FATAL_ERROR "MSDOS_WINDOW=ON but SDL2 was not found (CMake package or pkg-config sdl2)")
+	else()
+		message(STATUS "MSDOS_WINDOW: SDL2 not found, building without window and SDL audio")
+	endif()
+endif()
+
+if(MSDOS_WIN32)
+	# the window and audio front end, bridged to the real console
+	set(_host_sources compat/win_bridge.cpp compat/w32_audio.cpp)
+	if(MSDOS_SDL2_TARGET)
+		list(APPEND _host_sources compat/w32_window.cpp)
+	endif()
+	add_library(msdos_host STATIC ${_host_sources})
+	target_compile_features(msdos_host PRIVATE cxx_std_17)
+	if(MSVC)
+		target_compile_definitions(msdos_host PRIVATE _CRT_SECURE_NO_WARNINGS)
+	endif()
+	if(MSDOS_SDL2_TARGET)
+		target_compile_definitions(msdos_host PRIVATE HAVE_SDL2)
+		target_link_libraries(msdos_host PRIVATE ${MSDOS_SDL2_TARGET})
+	endif()
+	target_link_libraries(msdos_platform INTERFACE msdos_host)
+elseif(MSDOS_SDL2_TARGET)
+	target_compile_definitions(msdos_platform PRIVATE HAVE_SDL2)
+	target_link_libraries(msdos_platform PRIVATE ${MSDOS_SDL2_TARGET})
 endif()
 
 # ---------------------------------------------------------------------------
@@ -217,6 +265,9 @@ endif()
 # independent of the CPU core, so built once
 add_library(msdos_sound STATIC sound.cpp nuked_opl3/opl3.c)
 target_link_libraries(msdos_sound PUBLIC msdos_platform)
+if(MSDOS_WIN32 AND MSDOS_SDL2_TARGET)
+	target_compile_definitions(msdos_sound PRIVATE MSDOS_SDL_AUDIO)	# else waveOut
+endif()
 if(MSVC)
 	target_compile_definitions(msdos_sound PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif()
@@ -228,6 +279,11 @@ function(msdos_add_executable name)
 		target_sources(${name} PRIVATE ${MSDOS_PRINT_SOURCES} ${MSDOS_MANIFEST})
 	endif()
 	install(TARGETS ${name} RUNTIME DESTINATION bin)
+	# SDL2 as a DLL: put it next to the programs
+	if(MSDOS_WIN32 AND MSDOS_SDL2_TARGET STREQUAL "SDL2::SDL2")
+		add_custom_command(TARGET ${name} POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:${name}>)
+	endif()
 endfunction()
 
 # MAME CPU cores: msdos.cpp includes the core selected by HAS_<CPU>
