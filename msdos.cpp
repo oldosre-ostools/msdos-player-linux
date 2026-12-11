@@ -11014,6 +11014,141 @@ int win32_exec(const char *command, bool is_cui = true,
 	return (int)exit_code;
 }
 
+// ---------------------------------------------------------------------------
+// Windows programs: Win32/Win64 (PE) and Win16 (NE) executables run on the
+// host instead of their DOS stub. On Windows, PE programs start directly and
+// Win16 ones through otvdm (winevdm) where Windows cannot run them itself;
+// on POSIX both go to Wine (MSDOS_WINE, default "wine"), Win16 optionally
+// through otvdm under Wine (MSDOS_OTVDM).
+// ---------------------------------------------------------------------------
+
+#define WINPROG_NONE	0
+#define WINPROG_WIN32	1
+#define WINPROG_WIN16	2
+
+int msdos_windows_program_kind(UINT8 *buf, size_t len, bool *is_cui)
+{
+	bool pe = false, cui = false;
+	*is_cui = false;
+	if(msdos_is_dos_program(buf, len, &pe, &cui)) {
+		return(WINPROG_NONE);
+	}
+	if(pe) {
+		*is_cui = cui;
+		return(WINPROG_WIN32);
+	}
+	UINT32 ne = ((const IMAGE_DOS_HEADER *)buf)->e_lfanew;
+	if(ne + 0x40 > len || *(UINT16 *)(buf + ne) != 0x454e) {
+		return(WINPROG_NONE);	// LE/LX/W3/W4: DOS extended programs and VxDs
+	}
+	UINT16 flags = *(UINT16 *)(buf + ne + 0x0c);
+	UINT8 exetyp = buf[ne + 0x36];
+	UINT16 expver = *(UINT16 *)(buf + ne + 0x3e);
+	if(flags & 0x8000) {
+		return(WINPROG_NONE);	// a library
+	}
+	// Windows, Windows/386, or unmarked with an expected Windows version
+	// (Windows 2.x); OS/2 programs ("bound" family API ones) run their DOS part
+	if(exetyp == 2 || exetyp == 4 || (exetyp == 0 && expver != 0)) {
+		return(WINPROG_WIN16);
+	}
+	return(WINPROG_NONE);
+}
+
+static void msdos_windows_hint(const char *msg)
+{
+	static bool shown = false;
+	if(shown) {
+		return;
+	}
+	shown = true;
+	for(const char *p = msg; *p != '\0'; p++) {
+		msdos_putch(*p, 0x21, 0x02);
+	}
+}
+
+#ifdef _WIN32
+static bool msdos_find_otvdm(char *dest, size_t size)
+{
+	const char *env = getenv("MSDOS_OTVDM");
+	if(env != NULL && *env != '\0') {
+		if(_access(env, 0) == 0) {
+			my_strcpy_s(dest, size, env);
+			return(true);
+		}
+		return(false);
+	}
+	char dir[MAX_PATH], *name = NULL;
+	if(GetModuleFileNameA(NULL, dir, MAX_PATH) != 0 && (name = strrchr(dir, '\\')) != NULL) {
+		my_strcpy_s(name + 1, MAX_PATH - (name + 1 - dir), "otvdm.exe");
+		if(_access(dir, 0) == 0) {
+			my_strcpy_s(dest, size, dir);
+			return(true);
+		}
+	}
+	return(SearchPathA(NULL, "otvdm.exe", NULL, (DWORD)size, dest, NULL) != 0);
+}
+
+static bool msdos_win16_native()
+{
+	// 32-bit Windows runs Win16 programs itself (NTVDM); 64-bit Windows cannot
+#ifdef _WIN64
+	return(false);
+#else
+	typedef BOOL (WINAPI *IsWow64ProcessFunction)(HANDLE, PBOOL);
+	IsWow64ProcessFunction lpfnIsWow64Process = (IsWow64ProcessFunction)GetProcAddress(GetModuleHandleA("kernel32"), "IsWow64Process");
+	BOOL wow64 = FALSE;
+	if(lpfnIsWow64Process != NULL) {
+		lpfnIsWow64Process(GetCurrentProcess(), &wow64);
+	}
+	return(!wow64);
+#endif
+}
+#endif
+
+// returns true if the program ran on the host; its exit code is in retval
+bool msdos_run_windows_program(const char *path, const char *opt, int kind, bool is_cui,
+                               const char *in, const char *out, bool append_out, const char *err, bool append_err)
+{
+#ifdef _WIN32
+	char cmd[MAX_PATH * 3];
+	const char *env = getenv("MSDOS_OTVDM");
+	if(kind == WINPROG_WIN16 && ((env != NULL && *env != '\0') || !msdos_win16_native())) {
+		char otvdm[MAX_PATH];
+		if(!msdos_find_otvdm(otvdm, sizeof(otvdm))) {
+			msdos_windows_hint("This is a Windows 3.x program: put otvdm.exe (winevdm) next to msdos.exe or in PATH, or set MSDOS_OTVDM, to run it.\r\n");
+			return(false);
+		}
+		my_snprintf(cmd, sizeof(cmd), "\"%s\" \"%s\"%s%s", otvdm, path, opt[0] ? " " : "", opt);
+		is_cui = false;
+	} else {
+		my_snprintf(cmd, sizeof(cmd), "\"%s\"%s%s", path, opt[0] ? " " : "", opt);
+	}
+	retval = win32_exec(cmd, is_cui, in, out, append_out, err, append_err);
+	return(true);
+#else
+	(void)is_cui;
+	const char *launcher = getenv("MSDOS_WINE");
+	if(launcher == NULL || *launcher == '\0') {
+		launcher = "wine";
+	}
+	if(strcmp(launcher, "0") == 0) {
+		return(false);
+	}
+	if(!w32_windows_launcher_available(launcher)) {
+		msdos_windows_hint("This is a Windows program: install Wine, or set MSDOS_WINE to the command that runs it.\r\n");
+		return(false);
+	}
+	const char *helper = (kind == WINPROG_WIN16) ? getenv("MSDOS_OTVDM") : NULL;
+	int code = w32_run_windows_program(launcher, helper, path, opt, in, out, append_out ? 1 : 0, err, append_err ? 1 : 0);
+	if(code < 0) {
+		return(false);
+	}
+	retval = code;
+	return(true);
+#endif
+}
+
 char *msdos_find_redir_op(char *str, const char *op)
 {
 	size_t op_len = strlen(op);
@@ -11342,24 +11477,26 @@ int msdos_process_exec(const char *cmd, param_block_t *param, UINT8 al, bool fir
 	size_t length = _read(fd, file_buffer, sizeof(file_buffer));
 	_close(fd);
 	
-	// check if this is Win32 program
-	if(!first_process && al == 0) {
-		bool is_win32_pe = false;
-		bool is_win32_cui = false;
-		if(!msdos_is_dos_program(file_buffer, length, &is_win32_pe, &is_win32_cui) && is_win32_pe) {
-			char tmp_cmd[MAX_PATH * 2];
-			if(opt[0] != '\0') {
-				my_snprintf(tmp_cmd, sizeof(tmp_cmd), "\"%s\" %s", path, opt);
-			} else {
-				my_snprintf(tmp_cmd, sizeof(tmp_cmd), "\"%s\"", path);
-			}
+	// Windows programs run on the host (Wine, otvdm, or Windows itself)
+	if(al == 0) {
+		bool is_cui = false;
+		int kind = msdos_windows_program_kind(file_buffer, length, &is_cui);
+		if(kind != WINPROG_NONE) {
 #ifdef ENABLE_DEBUG_OPEN_FILE
 			if(fp_debug_log != NULL) {
-				fprintf(fp_debug_log, "win32_exec(%s)\n", tmp_cmd);
+				fprintf(fp_debug_log, "windows program (%s) %s %s\n", kind == WINPROG_WIN16 ? "Win16" : "Win32", path, opt);
 			}
 #endif
-			retval = win32_exec(tmp_cmd, is_win32_cui, pipe_stdin_path, pipe_stdout_path, append_stdout, pipe_stderr_path, append_stderr);
-			return(0);
+			if(msdos_run_windows_program(path, opt, kind, is_cui, pipe_stdin_path, pipe_stdout_path, append_stdout, pipe_stderr_path, append_stderr)) {
+				if(first_process) {
+					// nothing ran in DOS: leave with the program's exit code
+					int code = retval;
+					exit_handler();
+					exit(code);
+				}
+				return(0);
+			}
+			// not available: its DOS stub runs
 		}
 	}
 	

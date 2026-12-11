@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -113,6 +113,30 @@ snd "Sound Blaster: 8-bit auto-init DMA, IRQs" SB.COM "SB DSP 0405, 8-bit IRQs: 
 snd "Sound Blaster: SB16 16-bit DMA IRQ" SB.COM "16-bit IRQs: 1" 0.1 0.8 505
 snd "Sound Blaster: direct DAC from an 8 kHz timer" DAC.COM "" 0.05 0.4 500
 snd "PC speaker: bit-banged on port 61h from an 8 kHz timer" BANG.COM "" 0.05 0.4 500
+
+# Windows programs go to a launcher (Wine); a stand-in records its calls
+for k in win16 win32 os2 dll16; do
+	python3 "$here/mkwinexe.py" $k "$work/$(echo $k | tr a-z A-Z).EXE"
+done
+cat > "$work/fakewine" <<'FAKE'
+#!/bin/sh
+{ printf 'argv:'; for a in "$@"; do printf ' [%s]' "$(basename "$a")"; done; printf ' cwd=%s WINEDEBUG=%s\n' "$(basename "$(pwd)")" "$WINEDEBUG"; } >> launcher.log
+exit 42
+FAKE
+chmod +x "$work/fakewine"
+rm -f "$work/launcher.log"
+out=$(MSDOS_WINE="$work/fakewine" run "$bin" WINEXEC.COM)
+check "EXEC of Win16/Win32 programs runs them on the host, OS/2 ones in DOS" "rc: 2A 2A STUB os2" "$out"
+log=$(cat "$work/launcher.log" 2>/dev/null)
+w=$(basename "$work")
+check "launcher arguments, working directory, quiet Wine" "argv: [WIN16.EXE] [one] [t w] cwd=$w WINEDEBUG=-all" "$log"
+rc=0; (cd "$work" && MSDOS_WINE="$work/fakewine" "$bin" WIN16.EXE </dev/null >/dev/null 2>&1) || rc=$?
+if [ $rc -eq 42 ]; then echo "ok   Win16 program on the command line: launcher exit code"; else echo "FAIL Win16 program on the command line: exit $rc, expected 42"; fails=$((fails + 1)); fi
+rc=0; (cd "$work" && MSDOS_WINE="$work/fakewine" "$bin" DLL16.EXE </dev/null >/dev/null 2>&1) || rc=$?
+if [ $rc -eq 7 ]; then echo "ok   Win16 library: not handed off"; else echo "FAIL Win16 library: exit $rc, expected 7 (DOS stub)"; fails=$((fails + 1)); fi
+out=$(MSDOS_WINE=/nonexistent/wine run "$bin" WINEXEC.COM)
+check "without a launcher: hint, then the DOS stub" "This is a Windows program: install Wine" "$out"
+check "without a launcher: stub return code" "07 STUB win32" "$out"
 
 if [ $fails -ne 0 ]; then
 	echo "$fails check(s) failed"

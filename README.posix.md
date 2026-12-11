@@ -115,6 +115,32 @@ used. `MSDOS_SOUND=0` removes the card (the speaker stays).
 `MSDOS_SOUND_WAV=file.wav` also records everything played, which works
 without an audio device too. Latency is about 50 ms.
 
+## Windows programs
+
+Win32/Win64 (PE) and Windows 3.x (NE) executables run on the host instead
+of printing "This program cannot be run in DOS mode", both when given on
+the command line and when a DOS program starts one (INT 21h EXEC):
+
+* On POSIX they are passed to Wine (`MSDOS_WINE`, default `wine`; a
+  command with arguments of its own works too). The program, as a host
+  path, and the working directory go through the same drive mapping as DOS,
+  which follows the Wine prefix, so the program sees the same files under
+  the same drive letters. The terminal is handed over while it runs, so
+  console programs can use it; `WINEDEBUG=-all` is set unless you set
+  `WINEDEBUG`. Win16 programs can go through otvdm under Wine with
+  `MSDOS_OTVDM=/path/to/otvdm.exe` (Wine's own 16-bit support is missing
+  from some builds).
+* On Windows, PE programs start directly. Win16 programs need otvdm
+  (winevdm) on 64-bit Windows: `otvdm.exe` next to `msdos.exe`, in `PATH`,
+  or named by `MSDOS_OTVDM`; 32-bit Windows runs them itself.
+
+The exit code comes back as the DOS return code (INT 21h AH=4Dh), or as
+msdos's own exit code for the program on the command line. OS/2 programs,
+"bound" family-API programs and DOS-extended ones (LE/LX, DOS extender
+stubs) keep running as DOS programs, and libraries are never handed off.
+Without a launcher, a one-line hint is shown and the DOS stub runs.
+`MSDOS_WINE=0` turns the hand-off off.
+
 ## Drives
 
 Drive letters come from your Wine prefix, so DOS programs see the same file
@@ -159,6 +185,7 @@ When stdout is redirected (`msdos prog.exe > out.txt`, or a pipe), DOS
 * Embedding a program into the executable (`-c`).
 * Mouse input in the terminal.
 * MIDI (MPU-401), Gravis Ultrasound; Sound Blaster recording.
+* Windows programs inside the emulator itself: they run on the host (above).
 * SVGA/VESA modes; graphics in the terminal itself.
 * Mouse input in the graphics window.
 
@@ -171,5 +198,7 @@ keyboard controller and timer interrupts, graphics modes, whose frames
 are drawn offscreen (`SDL_VIDEODRIVER=offscreen`, `MSDOS_WINDOW_DUMP`) and
 checked pixel by pixel with `tests/posix/gfxcheck.py`, and sound, recorded
 with `MSDOS_SOUND_WAV` and checked for the expected tones with
-`tests/posix/wavcheck.py`.
+`tests/posix/wavcheck.py`. Handing Windows programs to Wine is checked
+with test executables from `tests/posix/mkwinexe.py` and a stand-in
+launcher that records how it was called.
 `tests/posix/cmp_alias.cpp` checks the 8.3 aliases against Wine's source.

@@ -1855,6 +1855,140 @@ extern "C" int w32_system(const char *cmd)
 	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+/* ------------------------------------------------------------------------
+	Windows programs (Win16 NE, Win32/Win64 PE) are run by a host launcher,
+	Wine by default. The program, the working directory and redirections
+	are DOS paths, resolved through the same drive mapping DOS uses (which
+	follows the Wine prefix), so the program sees the same files. Its own
+	arguments are passed on as they are: they are DOS paths that Wine
+	resolves with the same drives.
+------------------------------------------------------------------------ */
+
+static bool find_in_path(const std::string &name, std::string &out)
+{
+	if(name.find('/') != std::string::npos) {
+		if(access(name.c_str(), X_OK) == 0) { out = name; return true; }
+		return false;
+	}
+	const char *path = getenv("PATH");
+	std::string p = path ? path : "/usr/local/bin:/usr/bin:/bin";
+	size_t a = 0;
+	while(a <= p.size()) {
+		size_t b = p.find(':', a);
+		if(b == std::string::npos) b = p.size();
+		std::string dir = p.substr(a, b - a);
+		if(dir.empty()) dir = ".";
+		std::string f = dir + "/" + name;
+		if(access(f.c_str(), X_OK) == 0) { out = f; return true; }
+		a = b + 1;
+	}
+	return false;
+}
+
+extern "C" int w32_windows_launcher_available(const char *launcher)
+{
+	if(launcher == NULL) return 0;
+	std::vector<std::string> av = split_command_line(launcher);
+	std::string found;
+	return !av.empty() && find_in_path(av[0], found);
+}
+
+static int open_redirect(const char *dos, int flags)
+{
+	if(dos == NULL || *dos == '\0') return -1;
+	std::string host;
+	if(!w32_path_to_host(dos, host)) return -1;
+	return open(host.c_str(), flags | O_CLOEXEC, 0644);
+}
+
+extern "C" int w32_run_windows_program(const char *launcher, const char *helper, const char *exe, const char *args,
+                                       const char *in, const char *out, int append_out, const char *err, int append_err)
+{
+	std::vector<std::string> av = split_command_line(launcher ? launcher : "");
+	if(av.empty()) return -1;
+	std::string prog;
+	if(!find_in_path(av[0], prog)) return -1;
+	/* DOS paths (relative ones too) through the drive mapping; a helper may
+	   also be given as a host path */
+	auto host_of = [](const char *p, std::string &h) {
+		if(strchr(p, '/') != NULL) {
+			h = p;
+			return true;
+		}
+		char full[MAX_PATH];
+		if(GetFullPathNameA(p, sizeof(full), full, NULL) == 0) return false;
+		return w32_path_to_host(full, h);
+	};
+	std::string h;
+	if(helper && *helper) {
+		if(!host_of(helper, h)) return -1;
+		av.push_back(h);
+	}
+	if(!host_of(exe, h)) return -1;
+	av.push_back(h);
+	for(auto &a : split_command_line(args ? args : "")) av.push_back(a);
+
+	posix_spawn_file_actions_t fa;
+	posix_spawn_file_actions_init(&fa);
+	int fds[3] = {
+		open_redirect(in, O_RDONLY),
+		open_redirect(out, O_WRONLY | O_CREAT | (append_out ? O_APPEND : O_TRUNC)),
+		open_redirect(err, O_WRONLY | O_CREAT | (append_err ? O_APPEND : O_TRUNC)),
+	};
+	for(int i = 0; i < 3; i++) {
+		if(fds[i] >= 0) posix_spawn_file_actions_adddup2(&fa, fds[i], i);
+	}
+	char cwd[MAX_PATH];
+	std::string host_cwd;
+	if(GetCurrentDirectoryA(sizeof(cwd), cwd) && w32_path_to_host(cwd, host_cwd)) {
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29))
+		posix_spawn_file_actions_addchdir_np(&fa, host_cwd.c_str());
+#endif
+	}
+	/* the environment of the host, quiet Wine unless asked otherwise */
+	std::vector<std::string> env;
+	for(char **e = environ; *e; e++) env.push_back(*e);
+	if(!getenv("WINEDEBUG")) env.push_back("WINEDEBUG=-all");
+	std::vector<char *> ev;
+	for(auto &e : env) ev.push_back(&e[0]);
+	ev.push_back(NULL);
+	std::vector<char *> argv;
+	for(auto &a : av) argv.push_back(&a[0]);
+	argv.push_back(NULL);
+
+	/* like system(): the child gets the terminal and the keyboard signals */
+	posix_spawnattr_t attr;
+	posix_spawnattr_init(&attr);
+	sigset_t def;
+	sigemptyset(&def);
+	sigaddset(&def, SIGINT);
+	sigaddset(&def, SIGQUIT);
+	posix_spawnattr_setsigdefault(&attr, &def);
+	posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
+	struct sigaction ign, old_int, old_quit;
+	memset(&ign, 0, sizeof(ign));
+	ign.sa_handler = SIG_IGN;
+	w32_console_shutdown();	/* taken again at the next console access */
+	sigaction(SIGINT, &ign, &old_int);
+	sigaction(SIGQUIT, &ign, &old_quit);
+	pid_t pid;
+	int r = posix_spawn(&pid, prog.c_str(), &fa, &attr, argv.data(), ev.data());
+	int code = -1;
+	if(r == 0) {
+		int status;
+		while(waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+		code = WIFEXITED(status) ? WEXITSTATUS(status) : 0xff;
+	}
+	sigaction(SIGINT, &old_int, NULL);
+	sigaction(SIGQUIT, &old_quit, NULL);
+	posix_spawnattr_destroy(&attr);
+	posix_spawn_file_actions_destroy(&fa);
+	for(int i = 0; i < 3; i++) {
+		if(fds[i] >= 0) close(fds[i]);
+	}
+	return code;
+}
+
 /* toolhelp: no process enumeration (used only to find a parent console) */
 extern "C" HANDLE CreateToolhelp32Snapshot(DWORD flags, DWORD pid) { (void)flags; (void)pid; return w32_register(new w32_dummy()); }
 extern "C" BOOL Process32First(HANDLE h, LPPROCESSENTRY32 pe) { (void)h; (void)pe; SetLastError(ERROR_NO_MORE_FILES); return FALSE; }

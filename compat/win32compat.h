@@ -1929,6 +1929,11 @@ FILE *w32_fopen(const char *name, const char *mode);
 int w32_remove(const char *name);
 int w32_rename(const char *from, const char *to);
 int w32_system(const char *cmd);
+/* Windows programs on the host (Wine): see w32_core.cpp. Returns the exit
+   code, or -1 if the launcher could not be started. */
+int w32_windows_launcher_available(const char *launcher);
+int w32_run_windows_program(const char *launcher, const char *helper, const char *exe, const char *args,
+                            const char *in, const char *out, int append_out, const char *err, int append_err);
 #ifdef __cplusplus
 }
 #endif

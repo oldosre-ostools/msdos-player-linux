@@ -412,6 +412,10 @@ void w32_console_shutdown(void)
 	if(have_saved_tio) tcsetattr(tty_fd, TCSANOW, &saved_tio);
 	active = false;
 	shut_down_once = true;
+	/* get the input thread out of its wait on the terminal */
+	if(wake_pipe[1] >= 0) {
+		if(write(wake_pipe[1], "x", 1)) {}
+	}
 }
 
 static void atexit_shutdown(void) { w32_console_shutdown(); }
@@ -1738,6 +1742,16 @@ static void start_input_thread(void)
 	std::thread([] {
 		std::string pending;
 		for(;;) {
+			if(!active) {
+				/* a host program owns the terminal: leave its input alone */
+				pending.clear();
+				struct pollfd w = {wake_pipe[0], POLLIN, 0};
+				if(poll(&w, wake_pipe[0] >= 0 ? 1 : 0, 50) > 0) {
+					char tmp[64];
+					while(read(wake_pipe[0], tmp, sizeof(tmp)) > 0) {}
+				}
+				continue;
+			}
 			struct pollfd p[2] = {{tty_fd, POLLIN, 0}, {wake_pipe[0], POLLIN, 0}};
 			int timeout = pending.empty() ? -1 : 30;	/* lone ESC after 30ms */
 			{
@@ -1759,8 +1773,14 @@ static void start_input_thread(void)
 			}
 			bool flush = (r == 0);
 			if(r > 0 && (p[0].revents & POLLIN)) {
+				/* the console may have been handed to a host program while
+				   we waited, and taking it back reads replies itself (with
+				   con_lock held): read only while it is ours */
+				std::unique_lock<std::recursive_mutex> lk(con_lock);
+				if(!active) continue;
 				char tmp[256];
 				ssize_t n = read(tty_fd, tmp, sizeof(tmp));
+				lk.unlock();
 				if(n > 0) pending.append(tmp, n);
 				else if(n == 0) { usleep(10000); continue; }
 			} else if(r > 0 && (p[0].revents & (POLLHUP | POLLERR))) {

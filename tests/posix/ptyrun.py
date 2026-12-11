@@ -51,9 +51,13 @@ def pump(t):
             if not d:
                 return False
             raw += d
-            # answer cursor position requests like a real terminal
-            if b'\x1b[6n' in d:
+            # answer cursor position requests like a real terminal: with the
+            # position after everything written before the request
+            while b'\x1b[6n' in d:
+                i = d.index(b'\x1b[6n')
+                stream.feed(d[:i])
                 os.write(fd, f'\x1b[{screen.cursor.y+1};{screen.cursor.x+1}R'.encode())
+                d = d[i + 4:]
             if a.kitty and b'\x1b[?u' in d:
                 os.write(fd, b'\x1b[?0u')
             if b'\x1b[c' in d:
