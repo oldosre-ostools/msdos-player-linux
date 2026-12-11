@@ -42,6 +42,10 @@ Each emulated CPU is its own executable, `msdos_<cpu>`:
 * `ntvdm.exe`: the VDD helper, 32-bit Windows only (`MSDOS_NTVDM`, on by
   default there).
 
+Every executable includes the Sound Blaster 16 / OPL3 emulation
+(`sound.cpp`, with Nuked OPL3 in `nuked_opl3/`, LGPL 2.1 or later). Audio
+goes out through SDL2 on POSIX and waveOut on Windows.
+
 ## Options
 
 | Option            | Default | Meaning                                        |

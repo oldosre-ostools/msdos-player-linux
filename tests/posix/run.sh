@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -45,7 +45,7 @@ check "INT 16h arrow key" "4800" "$out"
 out=$(run --colors --keys '<1200>|\x1b[A' "$bin" COLORS.COM)
 check "VGA brown" "aa5500" "$out"
 
-out=$(run "$bin" FSTEST.COM)
+out=$(run --size 80x60 "$bin" FSTEST.COM)
 check "create file" "created TEST1.TXT" "$out"
 check "Wine short name" "LONG~5R1.TXT" "$out"
 check "rename" "renamed" "$out"
@@ -91,6 +91,28 @@ gfx "mode 13h: chain-4 memory, DAC writes" M13.COM 320x200 100,100=pal:150 100,1
 gfx "mode 12h: write modes, set/reset, bit mask, BIOS pixels" M12.COM 640x480 \
 	20,350=000000 60,350=0000AA 260,350=AA5500 80,200=FFFFFF 400,400=FFFF55 620,350=FFFFFF
 gfx "Mode X: unchained planes, page flip" MODEX.COM 320x240 0,0=pal:64 5,100=pal:64 315,100=pal:95 160,239=pal:80
+
+# sound, recorded with MSDOS_SOUND_WAV (no audio device needed)
+snd() {	# NAME PROGRAM EXPECTED_TEXT START END FREQ
+	rm -f "$work/out.wav"
+	out=$(SDL_AUDIODRIVER=dummy MSDOS_SOUND_WAV="$work/out.wav" python3 "$here/ptyrun.py" --timeout 8 "$bin" "$2" 2>&1)
+	if [ -n "$3" ] && ! printf '%s\n' "$out" | grep -qF -- "$3"; then
+		echo "FAIL $1: expected '$3'"
+		printf '%s\n' "$out" | sed 's/^/     /' | head -5
+		fails=$((fails + 1))
+	elif python3 "$here/wavcheck.py" "$work/out.wav" "$4" "$5" "$6"; then
+		echo "ok   $1"
+	else
+		echo "FAIL $1"
+		fails=$((fails + 1))
+	fi
+}
+snd "PC speaker: counter 2 at 1 kHz" SPK.COM "" 0.05 0.4 1000
+snd "AdLib: timer detection, OPL3 440 Hz note" OPL.COM "OPL detected, status C0" 0.1 0.4 440
+snd "Sound Blaster: 8-bit auto-init DMA, IRQs" SB.COM "SB DSP 0405, 8-bit IRQs: 1" 0.1 0.8 505
+snd "Sound Blaster: SB16 16-bit DMA IRQ" SB.COM "16-bit IRQs: 1" 0.1 0.8 505
+snd "Sound Blaster: direct DAC from an 8 kHz timer" DAC.COM "" 0.05 0.4 500
+snd "PC speaker: bit-banged on port 61h from an 8 kHz timer" BANG.COM "" 0.05 0.4 500
 
 if [ $fails -ne 0 ]; then
 	echo "$fails check(s) failed"

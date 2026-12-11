@@ -8,6 +8,7 @@
 #include "common.h"
 #include "msdos.h"
 #include "vga.h"
+#include "sound.h"
 
 void exit_handler();
 
@@ -1211,6 +1212,7 @@ void msdos_start_dpmi_command(int ret);
 #endif
 
 #define UPDATE_OPS 16384
+#define PIT_CHECK_OPS 1024	// power of two
 #define REQUEST_HARDWRE_UPDATE() { \
 	update_ops = UPDATE_OPS - 1; \
 }
@@ -26478,6 +26480,7 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 #endif
 	char append_added = 0;
 	char comspec_added = 0;
+	char blaster_added = 0;
 	char lastdrive_added = 0;
 	char prompt_added = 0;
 	char env_temp[MAX_PATH], temp_added = 0, tmp_added = 0;
@@ -26747,6 +26750,9 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 			} else if(strcmp(name, "COMSPEC") == 0) {
 				sprintf((char *)(mem + (env_seg << 4) + ofs), "COMSPEC=%s", msdos_default_comspec());
 				comspec_added = 1;
+			} else if(strcmp(name, "BLASTER") == 0) {
+				sprintf((char *)(mem + (env_seg << 4) + ofs), "BLASTER=%s", value);
+				blaster_added = 1;
 			} else if(strcmp(name, "LASTDRIVE") == 0) {
 				char *env = getenv("MSDOS_LASTDRIVE");
 				if(env != NULL) {
@@ -26825,6 +26831,9 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 	}
 	if(!comspec_added) {
 		SET_ENV("COMSPEC", msdos_default_comspec());
+	}
+	if(!blaster_added && sound_enabled()) {
+		SET_ENV("BLASTER", sound_blaster_env());
 	}
 	if(!lastdrive_added) {
 		SET_ENV("LASTDRIVE", "Z");
@@ -27380,6 +27389,21 @@ void msdos_finish()
 	PC/AT hardware emulation
 ---------------------------------------------------------------------------- */
 
+static void sound_irq_hook(int irq)
+{
+	pic_req(irq >= 8 ? 1 : 0, irq & 7, 1);
+}
+
+static int sound_dma_hook(int channel, uint8_t *buf, int units, bool *tc)
+{
+	return dma_device_read(channel, buf, units, tc);
+}
+
+void speaker_changed()
+{
+	sound_speaker(pit_now(), system_port & 3, pit[2].mode, PIT_COUNT_VALUE(2), pit[2].start, pit[2].running);
+}
+
 void hardware_init()
 {
 	CPU_INIT();
@@ -27406,10 +27430,13 @@ void hardware_init()
 	kbd_init();
 	beep_init();
 	vga_init();
+	static const sound_hooks hooks = { sound_irq_hook, sound_dma_hook };
+	sound_init(&hooks, pit_now());
 }
 
 void hardware_finish()
 {
+	sound_shutdown();
 	CPU_FINISH();
 	ems_finish();
 	pio_finish();
@@ -27431,6 +27458,7 @@ void hardware_release()
 	pio_release();
 	sio_release();
 	beep_release();
+	sound_shutdown();
 }
 
 void hardware_run()
@@ -27456,7 +27484,9 @@ void hardware_run()
 			if(CPU_EIP_CHANGED) {
 				idle_ops++;
 			}
-			update_ops++;
+			if((++update_ops & (PIT_CHECK_OPS - 1)) == 0) {
+				pit_update();	// fast timers: IRQ 0 can be due well before the next full update
+			}
 		}
 		if(msdos_stat & REQ_SYSCALL) {
 			msdos_stat &= ~REQ_SYSCALL;
@@ -27500,6 +27530,8 @@ inline void hardware_run_cpu()
 	if(++update_ops >= UPDATE_OPS) {
 		update_ops = 0;
 		hardware_update();
+	} else if((update_ops & (PIT_CHECK_OPS - 1)) == 0) {
+		pit_update();
 	}
 }
 
@@ -27510,6 +27542,7 @@ void hardware_update()
 	
 	// IRQ 0 has its own clock
 	pit_update();
+	sound_update(pit_now());
 	
 	if(prev_time != cur_time) {
 		// update sio and raise IRQ 4/3
@@ -27879,6 +27912,49 @@ UINT8 dma_read(int c, UINT32 addr)
 		return(dma[c].mask);
 	}
 	return(0xff);
+}
+
+// device side of a memory -> device transfer (Sound Blaster): up to 'units'
+// transfers on channel 0-7 (bytes on 0-3, words on 5-7). A masked or
+// unprogrammed channel transfers nothing, as the device then waits.
+int dma_device_read(int dch, UINT8 *buf, int units, bool *tc)
+{
+	int c = dch >> 2, ch = dch & 3;
+	UINT8 bit = 1 << ch;
+	*tc = false;
+	if((dma[c].mask & bit) || (dma[c].ch[ch].mode & 0x0c) != 0x08) {
+		return 0;
+	}
+	int n = 0;
+	while(n < units) {
+		if(c == 0) {
+			buf[n] = read_byte((dma[c].ch[ch].pagereg << 16) | dma[c].ch[ch].areg.w);
+		} else {
+			UINT16 w = read_word(((dma[c].ch[ch].pagereg & 0xfe) << 16) | (dma[c].ch[ch].areg.w << 1));
+			buf[n * 2 + 0] = w & 0xff;
+			buf[n * 2 + 1] = w >> 8;
+		}
+		n++;
+		// the address wraps within its 64 KB (128 KB) page, as on the 8237
+		if(dma[c].ch[ch].mode & 0x20) {
+			dma[c].ch[ch].areg.w--;
+		} else {
+			dma[c].ch[ch].areg.w++;
+		}
+		if(dma[c].ch[ch].creg.w-- == 0) {
+			dma[c].tc |= bit;
+			*tc = true;
+			if(dma[c].ch[ch].mode & 0x10) {
+				// auto-initialize
+				dma[c].ch[ch].areg.w = dma[c].ch[ch].bareg.w;
+				dma[c].ch[ch].creg.w = dma[c].ch[ch].bcreg.w;
+			} else {
+				dma[c].mask |= bit;
+				break;
+			}
+		}
+	}
+	return n;
 }
 
 void dma_page_write(int c, int ch, UINT8 data)
@@ -30092,6 +30168,8 @@ UINT8 read_io_byte(UINT32 addr)
 		val = sio_read(0, addr);
 		break;
 	default:
+		// Sound Blaster / AdLib
+		sound_io_read(addr, pit_now(), &val);
 //		fatalerror("unknown inb %4x\n", addr);
 		break;
 	}
@@ -30174,8 +30252,9 @@ void write_io_byte(UINT32 addr, UINT8 val)
 		break;
 	case 0x40: case 0x41: case 0x42: case 0x43:
 		pit_write(addr & 0x03, val);
-		if(addr == 0x42 || addr == 0x43) {
+		if(addr == 0x42 || (addr == 0x43 && (val & 0xc0) == 0x80)) {
 			if((system_port & 3) == 3) beep_update();
+			speaker_changed();
 		}
 		break;
 	case 0x60:
@@ -30187,6 +30266,7 @@ void write_io_byte(UINT32 addr, UINT8 val)
 			system_port &= 0xf0;
 			system_port |= val & 0x0f;
 			if(changed) beep_update();
+			speaker_changed();
 		}
 		break;
 	case 0x64:
@@ -30299,6 +30379,7 @@ void write_io_byte(UINT32 addr, UINT8 val)
 		sio_write(0, addr, val);
 		break;
 	default:
+		sound_io_write(addr, val, pit_now());
 //		fatalerror("unknown outb %4x,%2x\n", addr, val);
 		break;
 	}

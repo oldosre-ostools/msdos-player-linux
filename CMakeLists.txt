@@ -183,7 +183,8 @@ else()
 		compat/w32_file.cpp
 		compat/w32_string.cpp
 		compat/w32_stubs.cpp
-		compat/w32_window.cpp)
+		compat/w32_window.cpp
+		compat/w32_audio.cpp)
 	target_include_directories(msdos_platform PUBLIC
 		${CMAKE_SOURCE_DIR}/compat/win32 ${CMAKE_SOURCE_DIR}/compat)
 	target_compile_options(msdos_platform PUBLIC -fshort-wchar)
@@ -212,9 +213,17 @@ endif()
 # executables
 # ---------------------------------------------------------------------------
 
+# Sound Blaster 16, OPL3 (Nuked OPL3, LGPL-2.1+) and PC speaker mixing:
+# independent of the CPU core, so built once
+add_library(msdos_sound STATIC sound.cpp nuked_opl3/opl3.c)
+target_link_libraries(msdos_sound PUBLIC msdos_platform)
+if(MSVC)
+	target_compile_definitions(msdos_sound PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+
 function(msdos_add_executable name)
 	add_executable(${name} ${ARGN} ${CMAKE_SOURCE_DIR}/vga.cpp)
-	target_link_libraries(${name} PRIVATE msdos_options msdos_platform)
+	target_link_libraries(${name} PRIVATE msdos_options msdos_platform msdos_sound)
 	if(MSDOS_WIN32)
 		target_sources(${name} PRIVATE ${MSDOS_PRINT_SOURCES} ${MSDOS_MANIFEST})
 	endif()

@@ -415,6 +415,7 @@ void dma_page_write(int c, int ch, UINT8 data);
 UINT8 dma_page_read(int c, int ch);
 void dma_req(int c, int ch, bool req);
 void dma_run(int c, int ch);
+int dma_device_read(int dch, UINT8 *buf, int units, bool *tc);
 
 // PIC
 

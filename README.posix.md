@@ -91,6 +91,30 @@ ends at A0000h (640 KB) as on a PC, because A0000h-AFFFFh is video memory.
 Without them, or with `MSDOS_GRAPHICS=0`, graphics mode sets are ignored
 and conventional memory reaches up to B8000h (736 KB) as before.
 
+## Sound
+
+A Sound Blaster 16 with OPL3 FM is built in, and on POSIX the PC speaker
+plays too, all mixed into one stream for the default audio device (through
+SDL2):
+
+* **Sound Blaster 16** at `A220 I5 D1 H5` (DSP 4.05): direct DAC writes,
+  8-bit and 16-bit DMA, single-cycle and auto-init, SB Pro stereo, high-
+  speed mode, pause/continue, interrupts and their acknowledgement, the
+  CT1745 mixer (volumes, IRQ/DMA settings and interrupt status). The DMA
+  controller feeds the card from memory as the 8237 does, auto-init
+  included, and interrupts arrive when the block is played, not earlier.
+* **OPL3** (AdLib compatible) at 388h-38Bh and on the card: Nuked OPL3, a
+  cycle-accurate YMF262 emulation, plus the chip's two timers and status
+  register, so AdLib detection routines find it.
+* **PC speaker**: counter 2 square waves, and output bit-banged on port
+  61h, which is rendered from timestamped events rather than polled.
+
+`BLASTER=A220 I5 D1 H5 P330 T6` is put into the DOS environment unless you
+set `BLASTER` yourself, in which case its address, IRQ and DMA channels are
+used. `MSDOS_SOUND=0` removes the card (the speaker stays).
+`MSDOS_SOUND_WAV=file.wav` also records everything played, which works
+without an audio device too. Latency is about 50 ms.
+
 ## Drives
 
 Drive letters come from your Wine prefix, so DOS programs see the same file
@@ -134,7 +158,7 @@ When stdout is redirected (`msdos prog.exe > out.txt`, or a pipe), DOS
 * Serial ports (`SUPPORT_UART`), printers (np21 printer emulation), VDDs.
 * Embedding a program into the executable (`-c`).
 * Mouse input in the terminal.
-* Sound Blaster (planned next), and the PC speaker on POSIX.
+* MIDI (MPU-401), Gravis Ultrasound; Sound Blaster recording.
 * SVGA/VESA modes; graphics in the terminal itself.
 * Mouse input in the graphics window.
 
@@ -143,7 +167,9 @@ When stdout is redirected (`msdos prog.exe > out.txt`, or a pipe), DOS
 `tests/posix/run.sh` assembles small DOS programs (needs `nasm`) and runs
 them in a pseudo-terminal through a VT emulator (`pip install pyte`) to
 check glyphs, colours, blinking, files, scrolling and keyboard input, the
-keyboard controller and timer interrupts, and graphics modes, whose frames
+keyboard controller and timer interrupts, graphics modes, whose frames
 are drawn offscreen (`SDL_VIDEODRIVER=offscreen`, `MSDOS_WINDOW_DUMP`) and
-checked pixel by pixel with `tests/posix/gfxcheck.py`.
+checked pixel by pixel with `tests/posix/gfxcheck.py`, and sound, recorded
+with `MSDOS_SOUND_WAV` and checked for the expected tones with
+`tests/posix/wavcheck.py`.
 `tests/posix/cmp_alias.cpp` checks the 8.3 aliases against Wine's source.
