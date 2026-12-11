@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c poll16; do
+for f in hello colors fstest scroll int9c int9 poll16 pit; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -58,6 +58,20 @@ check "buffered line input" "You typed: abc" "$out"
 out=$(run --kitty --timeout 6 --keys '<1200>|\x1b[97;1:1u|<300>|\x1b[97;1:3u|<300>|\x1b[27;1:1u|<300>|\x1b[27;1:3u|<800>' "$bin" INT9C.COM)
 check "kitty key press (INT 9)" "1E" "$out"
 check "kitty key release (INT 9)" "9E" "$out"
+
+# a handler that reads port 60h itself and never chains to the BIOS
+out=$(run --kitty --timeout 6 --keys '<1200>|\x1b[97;1:1u|<200>|\x1b[97;1:3u|<200>|\x1b[98;1:1u|<200>|\x1b[98;1:3u|<300>|\x1b[27;1:1u|<300>|\x1b[27;1:3u|<800>' "$bin" INT9.COM)
+check "non-chaining INT 9 gets every scan code" "1E 9E 30 B0 01 81" "$out"
+
+# IRQ 0 at 1000 Hz for 18 BIOS ticks: ~989 expected
+out=$(run --timeout 8 "$bin" PIT.COM)
+n=$(printf '%s\n' "$out" | sed -n 's/.*irq0: \([0-9]*\).*/\1/p' | head -1)
+if [ -n "$n" ] && [ "$n" -ge 900 ] && [ "$n" -le 1080 ]; then
+	echo "ok   IRQ 0 at 1 kHz ($n)"
+else
+	echo "FAIL IRQ 0 at 1 kHz: got '$n', expected about 989"
+	fails=$((fails + 1))
+fi
 
 if [ $fails -ne 0 ]; then
 	echo "$fails check(s) failed"

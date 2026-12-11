@@ -5521,8 +5521,8 @@ int main(int argc, char *argv[], char *envp[])
 		InitializeCriticalSection(&input_crit_sect);
 		InitializeCriticalSection(&key_buf_crit_sect);
 		InitializeCriticalSection(&putch_crit_sect);
-		main_thread_id = GetCurrentThreadId();
 	}
+	main_thread_id = GetCurrentThreadId();
 	
 	if(set_code_page) {
 		set_input_code_page(code_page);
@@ -6277,40 +6277,12 @@ bool update_console_input()
 
 bool update_key_buffer()
 {
-	// this function makes key buffer not empty just now, without waiting IRQ 1 raised
-	bool buf_empty = true;
-	bool kbc_empty = true;
-	
-	if(pcbios_is_key_buffer_empty()) {
-		if(kbc_buffer != NULL) {
-			enter_key_buf_lock();
-			kbc_empty  = kbc_buffer->empty();
-			leave_key_buf_lock();
-			
-			if(kbc_empty) {
-				if(update_console_input()) {
-					kbc_empty = false;
-				}
-			}
-		}
-		if(kbc_buffer != NULL) {
-			if(!kbc_empty) {
-				enter_key_buf_lock();
-				while(!kbc_buffer->empty()) {
-					int key_data = kbc_buffer->read();
-					if(!((key_data >> 16) & 0x80) && !(key_data & KBC_PORT_ONLY)) {
-						pcbios_set_key_buffer((UINT8)(key_data & 0xff), (UINT8)((key_data >> 8) & 0xff));
-						kbd_read_data(); // clear OUTBF
-						buf_empty = false; //pcbios_is_key_buffer_empty();
-						key_port_read = false;
-						break;
-					}
-				}
-				leave_key_buf_lock();
-			}
-		}
+	// make the key buffer non-empty now if input is waiting, without waiting
+	// for the next hardware tick to raise IRQ 1
+	if(pcbios_is_key_buffer_empty() && kbc_buffer != NULL) {
+		kbc_service();
 	}
-	return(!buf_empty);
+	return(!pcbios_is_key_buffer_empty());
 }
 
 /* ----------------------------------------------------------------------------
@@ -8604,75 +8576,8 @@ int console_kbhit()
 	if(kbc_buffer == NULL) {
 		return(0);
 	}
-	update_console_input();
-	// if we are in vm86 mode, this probably won't work
-	enter_key_buf_lock();
-	if(kbc_buffer->empty()) {
-		leave_key_buf_lock();
-		return(0);
-	}
-	if(!(kbd_status & 1) && key_port_read && key_port_has_key) {
-		kbc_buffer->read();
-		if(kbc_buffer->empty()) {
-			leave_key_buf_lock();
-			return(0);
-		}
-	}
-	if(*(UINT16 *)(mem + 4 * 9 + 0) == (IRET_SIZE + 5 * 9) &&
-	   *(UINT16 *)(mem + 4 * 9 + 2) == (IRET_TOP >> 4)) {
-		int ret = 0;
-		while(!kbc_buffer->empty()) {
-			int key_data = kbc_buffer->read();
-			if(!((key_data >> 16) & 0x80) && !(key_data & KBC_PORT_ONLY)) {
-				pcbios_set_key_buffer((UINT8)(key_data & 0xff), (UINT8)((key_data >> 8) & 0xff));
-				ret = 1;
-				break;
-			}
-		}
-		leave_key_buf_lock();
-		return(ret);
-	}
-	if(!CPU_I_FLAG || (pic[0].imr & 2) || (pic[0].isr & 2)) {
-		leave_key_buf_lock();
-		return(0);  // can't do an irq with I flag clear or irq 1 disabled or irq 1 in service
-	}
-	// fake a kbd irq without calling pic_req, if that causes problems
-	// then we need to make sure irq 1 is set in service and not irq 0
-	while(!msdos_exit && pcbios_is_key_buffer_empty() && !kbc_buffer->empty()) {
-		int key_data = kbc_buffer->read_not_remove(0);
-		kbd_data = (UINT8)((key_data >> 16) & 0xff);
-		key_port_has_key = true;
-		key_port_read = false;
-		kbd_status |= 1;
-		UINT16 tmp_cs = CPU_CS;
-		UINT32 tmp_eip = CPU_EIP;
-		UINT32 tmp_sp = CPU_SP;  // save sp in case CS:EIP is reached while in the int 9 handler
-
-		CPU_PUSHF();
-		CPU_CALL_FAR(*(UINT16 *)(mem + 4 * 9 + 2), *(UINT16 *)(mem + 4 * 9 + 0));
-		CPU_SET_I_FLAG(0);
-		while(!msdos_exit && !(tmp_cs == CPU_CS && tmp_eip == CPU_EIP && tmp_sp == CPU_SP)) {
-			try {
-				hardware_run_cpu();
-			} catch(...) {
-			}
-		}
-		// if the int 9 handler isn't reading the key then bail
-		// as it will loop infinitely, this should never happen
-		if(kbd_status & 1) {
-			break;
-		}
-		// if the bios int 9 handler isn't called, remove the stale key
-		// hopefully the new handler will fill the key buffer
-		if(key_port_read) {
-			kbc_buffer->read();
-		}
-	}
-	leave_key_buf_lock();
-	if(!pcbios_is_key_buffer_empty()) {
-		return(1);
-	}
-	return(0);
+	kbc_service();
+	return(pcbios_is_key_buffer_empty() ? 0 : 1);
 }
 
 int msdos_kbhit()
@@ -14968,6 +14873,7 @@ void pcbios_clear_key_buffer()
 	if(kbc_buffer != NULL) {
 		kbc_buffer->clear();
 	}
+	kbc_cur_bios = true; // an event already at port 60h no longer goes into the buffer
 	// update key buffer
 	*(UINT16 *)(mem + 0x41a) = *(UINT16 *)(mem + 0x41c); // head = tail
 	leave_key_buf_lock();
@@ -15026,6 +14932,119 @@ void set_kbc_buffer(UINT8 key_char, UINT8 key_scan, UINT8 port_data, bool port_o
 		// KBC_PORT_ONLY: the code is visible at port 60h but the BIOS INT 9
 		// handler must not turn it into a key buffer entry (modifier keys)
 		kbc_buffer->write(key_char | (key_scan << 8) | (port_data << 16) | (port_only ? KBC_PORT_ONLY : 0));
+	}
+}
+
+bool kbc_int9_is_bios()
+{
+	return(*(UINT16 *)(mem + 4 * 9 + 0) == (IRET_SIZE + 5 * 9) &&
+	       *(UINT16 *)(mem + 4 * 9 + 2) == (IRET_TOP >> 4));
+}
+
+// Load the next host key event into the output buffer. Call with the key
+// buffer lock held.
+bool kbc_load_next(bool raise_irq)
+{
+	if(kbc_buffer == NULL || kbc_buffer->empty()) {
+		return(false);
+	}
+	if(kbd_status & 1) {
+		return(false); // the output buffer is still full
+	}
+	if(raise_irq && ((pic[0].irr | pic[0].isr) & 2)) {
+		return(false); // the previous IRQ 1 is not finished yet
+	}
+	kbc_cur = kbc_buffer->read();
+	kbc_cur_valid = true;
+	kbc_cur_read = kbc_cur_bios = false;
+	kbd_data = (UINT8)((kbc_cur >> 16) & 0xff);
+	kbd_status |= 1;
+	if(raise_irq) {
+		pic_req(0, 1, 1);
+	}
+	return(true);
+}
+
+// With the BIOS's own INT 9 handler in place, running it for each event is
+// the same as moving the events into the key buffer, so do that directly.
+// Call with the key buffer lock held.
+void kbc_drain_to_bios()
+{
+	while(!pcbios_is_key_buffer_full()) {
+		if((kbd_status & 1) && kbc_cur_valid && !kbc_cur_bios) {
+			if(!((kbc_cur >> 16) & 0x80) && !(kbc_cur & KBC_PORT_ONLY)) {
+				pcbios_set_key_buffer((UINT8)(kbc_cur & 0xff), (UINT8)((kbc_cur >> 8) & 0xff));
+			}
+			kbc_cur_bios = true;
+			kbd_status &= ~1;
+			pic[0].irr &= ~2; // its IRQ is no longer needed
+			pic_update();
+		}
+		if(!kbc_load_next(false)) {
+			break;
+		}
+	}
+}
+
+// Deliver IRQ 1 to a program's INT 9 handler now, from inside a BIOS/DOS
+// call that waits for a key (no guest code runs while it waits). Returns
+// false if no IRQ could be delivered or the handler left the byte unread.
+bool kbc_run_irq1_now()
+{
+	if(main_thread_id != GetCurrentThreadId()) {
+		return(false); // the CPU runs on the main thread; the tick delivers it
+	}
+	if(!CPU_I_FLAG || (pic[0].imr & 2) || (pic[0].isr & 2)) {
+		return(false);
+	}
+	enter_key_buf_lock();
+	if(!(kbd_status & 1)) {
+		kbc_load_next(false);
+	}
+	bool pending = (kbd_status & 1) && kbc_cur_valid && !kbc_cur_read && !kbc_cur_bios;
+	if(pending) {
+		// as if acknowledged: the handler's EOI clears it
+		pic[0].irr &= ~2;
+		pic[0].isr |= 2;
+		pic_update();
+	}
+	leave_key_buf_lock();
+	if(!pending) {
+		return(false);
+	}
+	UINT16 tmp_cs = CPU_CS;
+	UINT32 tmp_eip = CPU_EIP;
+	UINT32 tmp_sp = CPU_SP;
+	CPU_PUSHF();
+	CPU_CALL_FAR(*(UINT16 *)(mem + 4 * 9 + 2), *(UINT16 *)(mem + 4 * 9 + 0));
+	CPU_SET_I_FLAG(0);
+	while(!msdos_exit && !(tmp_cs == CPU_CS && tmp_eip == CPU_EIP && tmp_sp == CPU_SP)) {
+		try {
+			hardware_run_cpu();
+		} catch(...) {
+		}
+	}
+	return(!(kbd_status & 1));
+}
+
+// Pass waiting host input on to the program: into the key buffer when INT 9
+// is the BIOS's, else through the program's INT 9 handler.
+void kbc_service()
+{
+	update_console_input();
+	enter_key_buf_lock();
+	if(kbc_int9_is_bios()) {
+		kbc_drain_to_bios();
+		leave_key_buf_lock();
+		return;
+	}
+	leave_key_buf_lock();
+	// a handler that keeps its own buffer never fills the BIOS one: hand
+	// it what is waiting, but stop at what arrived so far
+	for(int n = 0; n < 64 && !msdos_exit && pcbios_is_key_buffer_empty(); n++) {
+		if(!kbc_run_irq1_now()) {
+			break;
+		}
 	}
 }
 
@@ -24786,16 +24805,15 @@ void msdos_syscall(unsigned num)
 		break;
 	case 0x09:
 		enter_key_buf_lock();
-		if(kbc_buffer != NULL && !kbc_buffer->empty()) {
-			if(!pcbios_is_key_buffer_full()) {
-				// keyboard data is read by PC BIOS and pushed into key buffer
-				int key_data = kbc_buffer->read();
-				if(!((key_data >> 16) & 0x80) && !(key_data & KBC_PORT_ONLY)) {
-					pcbios_set_key_buffer((UINT8)(key_data & 0xff), (UINT8)((key_data >> 8) & 0xff));
-				}
-				kbd_read_data(); // clear OUTBF
-				key_port_read = false;
+		// the event at port 60h, also when a program's handler read the
+		// port first and chained here. If the key buffer is full it stays
+		// pending and is taken once INT 16h makes room.
+		if(kbc_cur_valid && !kbc_cur_bios && !pcbios_is_key_buffer_full()) {
+			if(!((kbc_cur >> 16) & 0x80) && !(kbc_cur & KBC_PORT_ONLY)) {
+				pcbios_set_key_buffer((UINT8)(kbc_cur & 0xff), (UINT8)((kbc_cur >> 8) & 0xff));
 			}
+			kbc_cur_bios = true;
+			kbd_status &= ~1; // clear OUTBF
 		}
 		leave_key_buf_lock();
 		// ctrl-break is pressed
@@ -25049,19 +25067,15 @@ void msdos_syscall(unsigned num)
 			unimplemented_16h("int %02Xh (AX=%04X BX=%04X CX=%04X DX=%04X SI=%04X DI=%04X DS=%04X ES=%04X)\n", num, CPU_AX, CPU_BX, CPU_CX, CPU_DX, CPU_SI, CPU_DI, CPU_DS, CPU_ES);
 			break;
 		}
-		// if key buffer is read and becomes empty, and keyboard controller buffer has data,
-		// raise IRQ 1 just now to update key buffer
+		// the key buffer may have room now: pass on waiting input at once
+		// rather than at the next hardware tick
 		enter_key_buf_lock();
-		if(!(kbd_status & 1) && (kbc_buffer != NULL) && !kbc_buffer->empty() && !pcbios_is_key_buffer_full()) {
-			if(key_port_read) { // XYWrite handles 0xe0 without calling bios int 9 so make sure it's purged
-				kbc_buffer->read();
-			}
-			if(!kbc_buffer->empty()) {
-				int key_data = kbc_buffer->read_not_remove(0);
-				kbd_data = (UINT8)((key_data >> 16) & 0xff);
-				key_port_has_key = true;
-				key_port_read = false;
-				kbd_status |= 1;
+		if(kbc_buffer != NULL) {
+			if(kbc_int9_is_bios()) {
+				kbc_drain_to_bios();
+			} else if(!kbc_load_next(true) && (kbd_status & 1) && kbc_cur_valid &&
+			          !kbc_cur_read && !kbc_cur_bios && !((pic[0].irr | pic[0].isr) & 2)) {
+				// a key left pending because the buffer was full
 				pic_req(0, 1, 1);
 			}
 		}
@@ -27122,11 +27136,7 @@ void hardware_init()
 	dma_init();
 	pic_init();
 	pio_init();
-#ifdef PIT_ALWAYS_RUNNING
 	pit_init();
-#else
-	pit_active = 0;
-#endif
 	sio_init();
 	cmos_init();
 	kbd_init();
@@ -27233,21 +27243,20 @@ void hardware_update()
 	static UINT32 prev_time = 0;
 	UINT32 cur_time = timeGetTime();
 	
+	// IRQ 0 has its own clock
+	pit_update();
+	
 	if(prev_time != cur_time) {
-		// update pit and raise IRQ 0
-#ifndef PIT_ALWAYS_RUNNING
-		if(pit_active)
-#endif
-		{
-			pit_run(0, cur_time);
-//			pit_run(1, cur_time);
-			pit_run(2, cur_time);
-		}
-		refresh_count = (int)(PIT_FREQ / 1000.0 / PIT_COUNT_VALUE(1) + 0.5);
-		
 		// update sio and raise IRQ 4/3
 		for(int c = 0; c < 4; c++) {
 			sio_update(c);
+		}
+		
+		// load the next key event into the keyboard controller (IRQ 1)
+		if(kbc_buffer != NULL) {
+			enter_key_buf_lock();
+			kbc_load_next(true);
+			leave_key_buf_lock();
 		}
 		
 		// update keyboard and mouse
@@ -27281,38 +27290,6 @@ void hardware_update()
 				update_console_input();
 			}
 			
-			// raise IRQ 1 if key is pressed/released or key buffer is not empty
-			if(!(kbd_status & 1)) {
-				if(kbc_buffer != NULL) {
-					enter_key_buf_lock();
-					if(!kbc_buffer->empty()) {
-						// the keyboard port was read without calling
-						// bios int 9 handler so clear stale key code
-						if(key_port_read && key_port_has_key) {
-							kbc_buffer->read();
-						}
-					}
-					if(!kbc_buffer->empty()) {
-						// show top key data in keyboard controller buffer
-						// it will be removed from buffer in IRQ 1 handler
-						int key_data = kbc_buffer->read_not_remove(0);
-						kbd_data = (UINT8)((key_data >> 16) & 0xff);
-						key_port_has_key = true;
-						key_port_read = false;
-						kbd_status |= 1;
-					} else if(!pcbios_is_key_buffer_empty()) {
-						// we want to raise IRQ 1 to notify key buffer is not empty,
-						// but we have no key data in keyboard controller buffer
-						key_port_has_key = false;
-						kbd_data = 0;
-						kbd_status |= 1;
-					}
-					leave_key_buf_lock();
-				}
-			}
-			if(kbd_status & 1) {
-				pic_req(0, 1, 1);
-			}
 			key_changed = false;
 			
 			// raise IRQ 12 if mouse status is changed
@@ -28225,42 +28202,48 @@ BOOL MyGetDefaultPrinter(LPTSTR pszBuffer, LPDWORD pcchBuffer)
 
 // PIT
 
+UINT64 pit_now()
+{
+	static LARGE_INTEGER freq = {0}, base;
+	LARGE_INTEGER now;
+	if(freq.QuadPart == 0) {
+		QueryPerformanceFrequency(&freq);
+		QueryPerformanceCounter(&base);
+	}
+	QueryPerformanceCounter(&now);
+	UINT64 t = (UINT64)(now.QuadPart - base.QuadPart);
+	UINT64 f = (UINT64)freq.QuadPart;
+	// t * PIT_FREQ / f without overflowing for years of uptime
+	return((t / f) * PIT_FREQ + (t % f) * PIT_FREQ / f);
+}
+
 void pit_init()
 {
 	memset(pit, 0, sizeof(pit));
-	for(int ch = 0; ch < 3; ch++) {
-		pit[ch].count_reg = 0;
-		pit[ch].ctrl_reg = 0x36;
-		pit[ch].mode = 3;
-		pit[ch].count = 0x10000;
-	}
-	
+	pit_irq0_pending = 0;
 	pit_write(3, 0x36); // mode 3
 	pit_write(0, 0x00); // count = 65536 (18.2Hz)
 	pit_write(0, 0x00);
-#if 0
-//	pit_write(3, 0x74); // mode 2
-//	pit_write(1, 0x12); // count = 18 (15us)
-//	pit_write(1, 0x00);
-#else
-	pit[1].count_reg = 18;
-	pit[1].ctrl_reg = 0x34;
-	pit[1].mode = 2;
-	pit[1].count = PIT_COUNT_VALUE(1);
-#endif
+	pit_write(3, 0x74); // mode 2
+	pit_write(1, 0x12); // count = 18 (15us, memory refresh)
+	pit_write(1, 0x00);
 	pit_write(3, 0xb6); // mode 3
 	pit_write(2, 0x28); // count = 1320 (904Hz)
 	pit_write(2, 0x05);
 }
 
+static void pit_start(int ch)
+{
+	pit[ch].running = true;
+	pit[ch].start = pit_now();
+	if(ch == 0) {
+		pit[0].next_out = pit[0].start + PIT_COUNT_VALUE(0);
+		pit_irq0_pending = 0;
+	}
+}
+
 void pit_write(int ch, UINT8 val)
 {
-#ifndef PIT_ALWAYS_RUNNING
-	if(!pit_active) {
-		pit_active = 1;
-		pit_init();
-	}
-#endif
 	switch(ch) {
 	case 0:
 	case 1:
@@ -28285,21 +28268,22 @@ void pit_write(int ch, UINT8 val)
 			}
 			pit[ch].high_write = 0;
 		}
-		// start count
+		// a complete count (re)starts the counter. On a real 8254 a new count
+		// in modes 2 and 3 waits for the end of the current period; starting
+		// at once differs from that by less than one period.
 		if(!pit[ch].low_write && !pit[ch].high_write) {
-			if(pit[ch].mode == 0 || pit[ch].mode == 4 || pit[ch].prev_time == 0) {
-				pit[ch].count = PIT_COUNT_VALUE(ch);
-				pit[ch].prev_time = timeGetTime();
-				pit[ch].expired_time = pit[ch].prev_time + pit_get_expired_time(ch);
-			}
+			pit_start(ch);
 		}
 		break;
 	case 3: // ctrl reg
 		if((val & 0xc0) == 0xc0) {
 			// i8254 read-back command
 			for(ch = 0; ch < 3; ch++) {
+				if(!(val & (2 << ch))) {
+					continue;
+				}
 				if(!(val & 0x10) && !pit[ch].status_latched) {
-					pit[ch].status = pit[ch].ctrl_reg & 0x3f;
+					pit[ch].status = (pit[ch].ctrl_reg & 0x3f) | (pit_out(ch, pit_now()) ? 0x80 : 0) | (pit[ch].running ? 0 : 0x40);
 					pit[ch].status_latched = 1;
 				}
 				if(!(val & 0x20) && !pit[ch].count_latched) {
@@ -28314,9 +28298,12 @@ void pit_write(int ch, UINT8 val)
 				pit[ch].low_read = pit[ch].high_read = 0;
 				pit[ch].low_write = pit[ch].high_write = 0;
 				pit[ch].ctrl_reg = val;
-				// stop count
-				pit[ch].prev_time = pit[ch].expired_time = 0;
+				// stop count until a new one is written
+				pit[ch].running = false;
 				pit[ch].count_reg = 0;
+				if(ch == 0) {
+					pit_irq0_pending = 0;
+				}
 			} else if(!pit[ch].count_latched) {
 				pit_latch_count(ch);
 			}
@@ -28327,12 +28314,6 @@ void pit_write(int ch, UINT8 val)
 
 UINT8 pit_read(int ch)
 {
-#ifndef PIT_ALWAYS_RUNNING
-	if(!pit_active) {
-		pit_active = 1;
-		pit_init();
-	}
-#endif
 	switch(ch) {
 	case 0:
 	case 1:
@@ -28363,51 +28344,90 @@ UINT8 pit_read(int ch)
 	return(0xff);
 }
 
-int pit_run(int ch, UINT32 cur_time)
+// current counter value
+UINT16 pit_counter(int ch, UINT64 now)
 {
-	if(pit[ch].expired_time != 0 && cur_time >= pit[ch].expired_time) {
-		pit[ch].count = PIT_COUNT_VALUE(ch);
-		pit[ch].prev_time = pit[ch].expired_time;
-		pit[ch].expired_time = pit[ch].prev_time + pit_get_expired_time(ch);
-		if(cur_time >= pit[ch].expired_time) {
-			pit[ch].prev_time = cur_time;
-			pit[ch].expired_time = pit[ch].prev_time + pit_get_expired_time(ch);
-		}
-		if(ch == 0) {
-			pic_req(0, 0, 1);
-		} else if(ch == 2) {
-			system_port |= 0x20;
-		}
-		return(1);
+	UINT32 n = PIT_COUNT_VALUE(ch);
+	if(!pit[ch].running) {
+		return((UINT16)pit[ch].count_reg);
 	}
-	return(0);
+	UINT64 t = now - pit[ch].start;
+	switch(pit[ch].mode) {
+	case 2:
+		return((UINT16)(n - (t % n)));		// n .. 1
+	case 3: {
+		// decrements by 2 from n (n-1 if odd) to 0, twice per period
+		UINT32 half = (n + 1) / 2;
+		UINT32 h = (UINT32)(t % n);
+		if(h >= half) {
+			h -= half;
+		}
+		return((UINT16)((n & ~1) - 2 * h));
+	}
+	default:
+		// one-shot modes: count down once, then keep wrapping from 0
+		if(t < n) {
+			return((UINT16)(n - t));
+		}
+		return((UINT16)(0x10000 - ((t - n) & 0xffff)));
+	}
+}
+
+// output pin
+int pit_out(int ch, UINT64 now)
+{
+	if(!pit[ch].running) {
+		return(pit[ch].mode == 0 ? 0 : 1);
+	}
+	UINT32 n = PIT_COUNT_VALUE(ch);
+	UINT64 t = now - pit[ch].start;
+	switch(pit[ch].mode) {
+	case 0:
+	case 1:
+		return(t >= n);
+	case 2:
+		return((t % n) != n - 1);
+	case 3:
+		return((t % n) < (n + 1) / 2);
+	default:
+		return(t != n);
+	}
+}
+
+// called often from hardware_update: pass IRQ 0 edges on to the PIC
+void pit_update()
+{
+	if(!pit[0].running) {
+		return;
+	}
+	UINT64 now = pit_now();
+	UINT32 n = PIT_COUNT_VALUE(0);
+	if(pit[0].mode == 2 || pit[0].mode == 3) {
+		if(now >= pit[0].next_out) {
+			UINT64 edges = (now - pit[0].next_out) / n + 1;
+			pit[0].next_out += edges * n;
+			// deliver ticks the program missed (e.g. while the host was
+			// busy), but not more than 1/10 s of them in a burst
+			int limit = (int)(PIT_FREQ / 10 / n) + 1;
+			pit_irq0_pending += (edges > (UINT64)limit) ? limit : (int)edges;
+			if(pit_irq0_pending > limit) {
+				pit_irq0_pending = limit;
+			}
+		}
+	} else if(pit[0].next_out != 0 && now >= pit[0].start + n) {
+		// one-shot modes raise IRQ 0 once, at terminal count
+		pit[0].next_out = 0;
+		pit_irq0_pending++;
+	}
+	if(pit_irq0_pending > 0 && !((pic[0].irr | pic[0].isr) & 1)) {
+		pit_irq0_pending--;
+		pic_req(0, 0, 1);
+	}
 }
 
 void pit_latch_count(int ch)
 {
-	if(pit[ch].expired_time != 0) {
-		UINT32 cur_time = timeGetTime();
-		pit_run(ch, cur_time);
-		UINT32 tmp = (pit[ch].count * (pit[ch].expired_time - cur_time)) / (pit[ch].expired_time - pit[ch].prev_time);
-		UINT16 latch = (tmp != 0) ? (UINT16)tmp : 1;
-		
-		if(pit[ch].prev_latch == latch && pit[ch].expired_time > cur_time) {
-			// decrement counter in 1msec period
-			if(pit[ch].next_latch == 0) {
-				tmp = (pit[ch].count * (pit[ch].expired_time - cur_time - 1)) / (pit[ch].expired_time - pit[ch].prev_time);
-				pit[ch].next_latch = (tmp != 0) ? (UINT16)tmp : 1;
-			}
-			if(pit[ch].latch > pit[ch].next_latch) {
-				pit[ch].latch--;
-			}
-		} else {
-			pit[ch].prev_latch = pit[ch].latch = latch;
-			pit[ch].next_latch = 0;
-		}
-	} else {
-		pit[ch].latch = (UINT16)pit[ch].count;
-		pit[ch].prev_latch = pit[ch].next_latch = 0;
-	}
+	pit[ch].latch = pit_counter(ch, pit_now());
 	pit[ch].count_latched = 1;
 	if((pit[ch].ctrl_reg & 0x30) == 0x10) {
 		// lower byte
@@ -28421,14 +28441,6 @@ void pit_latch_count(int ch)
 		// lower -> upper
 		pit[ch].low_read = pit[ch].high_read = 1;
 	}
-}
-
-int pit_get_expired_time(int ch)
-{
-	pit[ch].accum += (UINT64)1024 * (UINT64)1000 * (UINT64)pit[ch].count / PIT_FREQ;
-	UINT64 val = pit[ch].accum >> 10;
-	pit[ch].accum -= val << 10;
-	return((val != 0) ? val : 1);
 }
 
 // SIO
@@ -29271,7 +29283,7 @@ void kbd_init()
 {
 	kbd_data = kbd_command = 0;
 	kbd_status = 0x18;
-	key_port_has_key = false;
+	kbc_cur_valid = kbc_cur_read = kbc_cur_bios = false;
 }
 
 void kbd_reset()
@@ -29307,11 +29319,11 @@ void kbd_reset()
 
 UINT8 kbd_read_data()
 {
-	UINT8 data = kbd_data;
-	kbd_data = 0;
+	// the byte stays readable (a handler may chain to the BIOS, which reads
+	// it again); only OBF is cleared
 	kbd_status &= ~1;
-	key_port_read = true;
-	return(data);
+	kbc_cur_read = true;
+	return(kbd_data);
 }
 
 void kbd_write_data(UINT8 val)
@@ -29325,7 +29337,7 @@ void kbd_write_data(UINT8 val)
 		default:
 			kbd_data = 0xfa;
 			kbd_status |= 1;
-			key_port_has_key = false;
+			kbc_cur_valid = false;
 			break;
 		}
 		break;
@@ -29340,7 +29352,7 @@ void kbd_write_data(UINT8 val)
 		kbd_command = 0;
 		kbd_data = 0xfa;
 		kbd_status |= 1;
-		key_port_has_key = false;
+		kbc_cur_valid = false;
 		break;
 	}
 	kbd_status &= ~8;
@@ -29357,7 +29369,7 @@ void kbd_write_command(UINT8 val)
 	case 0xd0:
 		kbd_data = ((CPU_ADRSMASK >> 19) & 2) | 1;
 		kbd_status |= 1;
-		key_port_has_key = false;
+		kbc_cur_valid = false;
 		break;
 	case 0xd1:
 		kbd_command = val;
@@ -29699,16 +29711,19 @@ UINT8 read_io_byte(UINT32 addr)
 	case 0x60:
 		val = kbd_read_data();
 		break;
-	case 0x61:
-		if(refresh_count > 0) {
-			system_port ^= 0x10;
-			refresh_count--;
-		} else {
-			REQUEST_HARDWRE_UPDATE();
+	case 0x61: {
+		// bit 4: memory refresh request, toggling with counter 1's output;
+		// bit 5: counter 2's output
+		UINT64 now = pit_now();
+		val = system_port & 0x0f;
+		if(pit[1].running && ((now - pit[1].start) / PIT_COUNT_VALUE(1)) & 1) {
+			val |= 0x10;
 		}
-		val = system_port;
-		system_port &= ~0x20;
+		if(pit_out(2, now)) {
+			val |= 0x20;
+		}
 		break;
+	}
 	case 0x64:
 		val = kbd_read_status();
 		break;

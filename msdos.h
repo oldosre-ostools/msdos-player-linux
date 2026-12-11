@@ -483,14 +483,14 @@ void pcbios_printer_out(int c, UINT8 data);
 
 // PIT
 
-#define PIT_ALWAYS_RUNNING
 #define PIT_FREQ (UINT64)1193182
 #define PIT_COUNT_VALUE(n) ((pit[n].count_reg == 0) ? 0x10000 : (pit[n].mode == 3 && pit[n].count_reg == 1) ? 0x10001 : pit[n].count_reg)
 
+// The 8254 runs on its own 1.193182 MHz clock, derived from the host's
+// high-resolution counter, so counter reads have sub-microsecond steps and
+// IRQ 0 keeps its rate above 1 kHz and when the host falls behind.
 typedef struct pit_s {
-	INT32 count;
 	UINT16 latch;
-	UINT16 prev_latch, next_latch;
 	UINT16 count_reg;
 	UINT8 ctrl_reg;
 	int count_latched;
@@ -499,26 +499,24 @@ typedef struct pit_s {
 	int mode;
 	int status_latched;
 	UINT8 status;
-	// constant clock
-	UINT32 expired_time;
-	UINT32 prev_time;
-	UINT64 accum;
+	bool running;		// a count was loaded
+	UINT64 start;		// PIT tick the count was loaded at
+	UINT64 next_out;	// channel 0: tick of the next IRQ 0 edge
 } pit_t;
 
 pit_t pit[3];
-#ifndef PIT_ALWAYS_RUNNING
-int pit_active;
-#endif
+int pit_irq0_pending;	// IRQ 0 edges not yet passed to the PIC
 
 void pit_init();
 void pit_write(int ch, UINT8 val);
 UINT8 pit_read(int ch);
-int pit_run(int ch, UINT32 cur_time);
+void pit_update();
 void pit_latch_count(int ch);
-int pit_get_expired_time(int ch);
+UINT64 pit_now();
+UINT16 pit_counter(int ch, UINT64 now);
+int pit_out(int ch, UINT64 now);
 
 UINT8 system_port = 0x0c;
-int refresh_count = 0;
 
 // SIO
 
@@ -1453,8 +1451,16 @@ char *title = NULL;
 
 FIFO *kbc_buffer = NULL;
 bool key_changed = false;
-bool key_port_read = false;
-bool key_port_has_key = false;
+
+// 8042 output buffer. Host key events wait in kbc_buffer; one at a time is
+// loaded into the output buffer (port 60h, OBF in kbd_status), raising IRQ 1.
+// The next one is loaded only after this one was consumed: read from port
+// 60h, or handled by the BIOS INT 9 handler (which may be chained to after a
+// program's handler read the port: port 60h reads are not destructive).
+int kbc_cur = 0;		// FIFO entry: char | scan << 8 | port byte << 16 | KBC_PORT_ONLY
+bool kbc_cur_valid = false;	// false while the output buffer holds a controller reply
+bool kbc_cur_read = false;	// port 60h was read since it was loaded
+bool kbc_cur_bios = false;	// the BIOS INT 9 handler has processed it
 
 char cpr_buf[16];
 int cpr_pos = -1;
@@ -1468,6 +1474,11 @@ bool pcbios_get_key_buffer(UINT8 *key_char, UINT8 *key_scan);
 #define KBC_PORT_ONLY 0x1000000
 void set_kbc_buffer(UINT8 key_char, UINT8 key_scan, UINT8 port_data, bool port_only = false);
 bool pcbios_check_key_buffer(UINT8 *key_char, UINT8 *key_scan);
+bool kbc_load_next(bool raise_irq);
+void kbc_drain_to_bios();
+bool kbc_int9_is_bios();
+bool kbc_run_irq1_now();
+void kbc_service();
 void pcbios_update_key_code(bool wait);
 
 UINT8 ctrl_break_checking = 0x00; // initially disabled
