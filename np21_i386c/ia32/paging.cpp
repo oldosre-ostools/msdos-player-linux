@@ -242,8 +242,8 @@ do { \
 #define	TLBF_USER_WRITE		0x00000010UL // ユーザーモード書き込み許可
 #define	TLBF_CODE_SUPER		0x00000020UL // スーパーバイザモード命令フェッチ許可
 #define	TLBF_CODE_USER		0x00000040UL // ユーザーモード命令フェッチ許可
-#define	TLBF_DIRECT_READ	0x00000100UL // host_pageポインタへ直接読み取り可能
-#define	TLBF_DIRECT_WRITE	0x00000200UL // host_pageポインタへ直接書き込み可能
+#define	TLBF_DIRECT_READ	0x00000100UL /* host_pageポインタへ直接読み取り可能 */
+#define	TLBF_DIRECT_WRITE	0x00000200UL /* host_pageポインタへ直接書き込み可能 */
 #endif
 
 #define	NTLB		2	/* 0: DTLB, 1: ITLB */

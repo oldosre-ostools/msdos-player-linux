@@ -46,11 +46,11 @@
 // 
 
 // コマンド文字列リテラル
-#define PRINTCMD_DEFINE_FIXEDLEN(cmdstr, datalength, proc)				{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_FIXEDLEN, datalength, 0, 0, 0, proc, false}
-#define PRINTCMD_DEFINE_LENFIELD(cmdstr, fieldlen, elementsize, proc)	{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_LENFIELD, 0, fieldlen, elementsize, 0, proc, false}
-#define PRINTCMD_DEFINE_TERMINATOR(cmdstr, terminator_char, proc)		{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_TERMINATOR, 0, 0, 0, terminator_char, proc, false}
-#define PRINTCMD_DEFINE_FIXEDLEN_V(cmdstr, datalength, proc)			{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_FIXEDLEN, datalength, 0, 0, 0, proc, true}
-#define PRINTCMD_DEFINE_LENFIELD_V(cmdstr, fieldlen, elementsize, proc)	{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_LENFIELD, 0, fieldlen, elementsize, 0, proc, true}
+#define PRINTCMD_DEFINE_FIXEDLEN(cmdstr, datalength, proc)				{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_FIXEDLEN, datalength, 0, 0, 0, (void *)(proc), false}
+#define PRINTCMD_DEFINE_LENFIELD(cmdstr, fieldlen, elementsize, proc)	{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_LENFIELD, 0, fieldlen, elementsize, 0, (void *)(proc), false}
+#define PRINTCMD_DEFINE_TERMINATOR(cmdstr, terminator_char, proc)		{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_TERMINATOR, 0, 0, 0, terminator_char, (void *)(proc), false}
+#define PRINTCMD_DEFINE_FIXEDLEN_V(cmdstr, datalength, proc)			{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_FIXEDLEN, datalength, 0, 0, 0, (void *)(proc), true}
+#define PRINTCMD_DEFINE_LENFIELD_V(cmdstr, fieldlen, elementsize, proc)	{cmdstr, sizeof(cmdstr)-1, PRINTCMD_TYPE_LENFIELD, 0, fieldlen, elementsize, 0, (void *)(proc), true}
 
 // コマンド長さ1byte
 #define PRINTCMD1_DEFINE_FIXEDLEN(cmd, datalength, proc)				{{cmd, '\0'}, 1, PRINTCMD_TYPE_FIXEDLEN, datalength, 0, 0, 0, proc, false}

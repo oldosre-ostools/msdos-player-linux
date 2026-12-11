@@ -710,7 +710,7 @@ INTPTR CComSpooler::Message(UINT nMessage, INTPTR nParam)
 
 			if (nParam) {
 				COMCFG* newParam = (COMCFG*)nParam;
-				if (_tcscmp(newParam->spoolPrinterName, m_printerName) != 0) {
+				if (strcmp(newParam->spoolPrinterName, m_printerName) != 0) {
 					m_devmodebuf.clear();
 				}
 				SetConfigurations(newParam);

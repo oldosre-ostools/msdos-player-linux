@@ -44,7 +44,7 @@
 static INLINE void
 SSE_check_NM_EXCEPTION(){
 	// SSEなしならUD(無効オペコード例外)を発生させる
-	if(!(i386cpuid.cpu_feature & CPU_FEATURE_SSE) && !(i386cpuid.cpu_feature_ex & CPU_FEATURE_EX_MMXEXT)){ // MMX拡張命令はAMD MMX Extensionsでも使用可能
+	if(!(i386cpuid.cpu_feature & CPU_FEATURE_SSE) && !(i386cpuid.cpu_feature_ex & CPU_FEATURE_EX_MMXEXT)){ /* MMX拡張命令はAMD MMX Extensionsでも使用可能 */
 		EXCEPTION(UD_EXCEPTION, 0);
 	}
 	// エミュレーションならUD(無効オペコード例外)を発生させる

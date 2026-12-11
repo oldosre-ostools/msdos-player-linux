@@ -970,7 +970,7 @@ extern sigjmp_buf	exec_1step_jmpbuf;
 #define	CPU_BRAND_STRING_AMD_K6_III			"AMD-K6(tm) 3D+ Processor "
 #define	CPU_BRAND_STRING_AMD_K6_2			"AMD-K6(tm) 3D processor "
 #define	CPU_BRAND_STRING_NEKOPRO			"Neko Processor " // カスタム設定
-#define	CPU_BRAND_STRING_NEKOPRO2			"Neko Processor II " // 全機能使用可能
+#define	CPU_BRAND_STRING_NEKOPRO2			"Neko Processor II " /* 全機能使用可能 */
 
 
 /* brand id */
@@ -996,7 +996,7 @@ extern sigjmp_buf	exec_1step_jmpbuf;
 #define	CPU_BRAND_ID_AMD_K6_III			0
 #define	CPU_BRAND_ID_AMD_K6_2			0
 #define	CPU_BRAND_ID_NEKOPRO			0 // カスタム設定
-#define	CPU_BRAND_ID_NEKOPRO2			0 // 全機能使用可能
+#define	CPU_BRAND_ID_NEKOPRO2			0 /* 全機能使用可能 */
 
 #define	CPU_BRAND_ID_AUTO				0xffffffff // BrandID自動設定（過去バージョンとの互換維持用）
 

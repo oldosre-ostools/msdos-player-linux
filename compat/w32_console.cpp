@@ -242,7 +242,7 @@ static bool open_terminal(void)
 	int fd = open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
 	if(fd < 0) return false;
 	tty_fd = high_fd(fd);
-	if(pipe2(wake_pipe, O_CLOEXEC | O_NONBLOCK) == 0) {
+	if(w32_pipe(wake_pipe, O_CLOEXEC | O_NONBLOCK) == 0) {
 		wake_pipe[0] = high_fd(wake_pipe[0]);
 		wake_pipe[1] = high_fd(wake_pipe[1]);
 	}

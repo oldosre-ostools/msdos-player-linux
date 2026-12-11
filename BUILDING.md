@@ -36,7 +36,9 @@ Each emulated CPU is its own executable, `msdos_<cpu>`:
       cmake -B build -DMSDOS_CPUS="i286;i386"
 
 * `msdos_ia32`: the Neko Project 21/W IA-32 core (`MSDOS_IA32`, on by
-  default). Its sources are Shift-JIS; the build tells the compiler so.
+  default). Its sources are Shift-JIS; MSVC is told so, while GCC and clang
+  read them as bytes (no comment there ends in a byte that would act as a
+  line continuation).
 * `ntvdm.exe`: the VDD helper, 32-bit Windows only (`MSDOS_NTVDM`, on by
   default there).
 
@@ -57,6 +59,18 @@ Each emulated CPU is its own executable, `msdos_<cpu>`:
   Vista manifest is embedded.
 * **MinGW-w64**: statically linked (`-static`); the manifest goes in as a
   resource. Toolchain files for cross builds are in `cmake/toolchains/`.
+* **MSYS2**: build from the CLANG64, UCRT64, MINGW64 or CLANG32/MINGW32
+  shell with *that environment's* packages, for example in CLANG64:
+
+      pacman -S mingw-w64-clang-x86_64-toolchain mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
+      cmake -B build -G Ninja && cmake --build build
+
+  (`mingw-w64-ucrt-x86_64-…` for UCRT64, `mingw-w64-x86_64-…` for MINGW64).
+  `which cmake cc` should point into `/clang64/bin` etc., not `/usr/bin`:
+  `/usr/bin/gcc` is MSYS2's own compiler, which builds programs for the
+  POSIX-emulating msys-2.0.dll, and configuring stops with a message if it is
+  picked up. A build directory configured with the wrong compiler has to be
+  deleted first. Both GCC and clang (with lld and llvm-windres) are supported.
 * **POSIX**: the Win32 functions the emulator uses come from `compat/`;
   see `README.posix.md`. SDL2 (found with `pkg-config`) adds the optional
   text-mode window. A 32-bit build works on 32-bit hosts as is.

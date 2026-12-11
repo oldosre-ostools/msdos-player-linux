@@ -231,7 +231,7 @@ public:
 	int m_colorbuf_w;	// カラーバッファ幅
 	int m_colorbuf_h;	// カラーバッファ高さ
 private:
-	void CPrintESCP::RenderGraphic();
+	void RenderGraphic();
 	void Render(int count);
 
 	PrinterCommandParser* m_parser;

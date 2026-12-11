@@ -61,10 +61,15 @@
 #define APIENTRY
 #define CALLBACK
 #define WINAPIV
+#undef __stdcall
 #define __stdcall
+#undef __cdecl
 #define __cdecl
+#undef _cdecl
 #define _cdecl
+#undef __fastcall
 #define __fastcall
+#undef __declspec
 #define __declspec(x)
 #define __forceinline inline __attribute__((always_inline))
 #define FAR
@@ -1507,8 +1512,12 @@ BOOL SetConsoleActiveScreenBuffer(HANDLE h);
 #define _O_RANDOM 0
 #define _O_TEMPORARY 0
 #define _O_SHORT_LIVED 0
+#ifndef O_BINARY
 #define O_BINARY 0
+#endif
+#ifndef O_TEXT
 #define O_TEXT 0
+#endif
 #define _S_IREAD S_IRUSR
 #define _S_IWRITE S_IWUSR
 #define _S_IFDIR S_IFDIR

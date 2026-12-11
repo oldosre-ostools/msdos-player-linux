@@ -18,6 +18,19 @@
 #undef remove
 #undef rename
 #undef system
+
+// pipe2() is Linux/BSD only (not macOS, Cygwin or the MSYS runtime)
+#include <fcntl.h>
+#include <unistd.h>
+static inline int w32_pipe(int fds[2], int flags)
+{
+	if(pipe(fds) != 0) return -1;
+	for(int i = 0; i < 2; i++) {
+		if(flags & O_CLOEXEC) fcntl(fds[i], F_SETFD, fcntl(fds[i], F_GETFD) | FD_CLOEXEC);
+		if(flags & O_NONBLOCK) fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK);
+	}
+	return 0;
+}
 #include <string>
 #include <vector>
 #include <mutex>

@@ -73,7 +73,7 @@ bool CComPipe::Initialize(LPCTSTR pipename, LPCTSTR servername)
 		// too long pipe name
 		return false;
 	}
-	if(_tcschr(pipename, '\\') != NULL || (servername!=NULL && _tcschr(servername, '\\') != NULL)){
+	if(_mbschr((const unsigned char *)pipename, '\\') != NULL || (servername!=NULL && _mbschr((const unsigned char *)servername, '\\') != NULL)){
 		// cannot use \ in pipe name
 		return false;
 	}

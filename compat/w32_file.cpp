@@ -847,7 +847,7 @@ extern "C" BOOL CreatePipe(PHANDLE rd, PHANDLE wr, LPSECURITY_ATTRIBUTES sa, DWO
 {
 	(void)size;
 	int fds[2];
-	if(pipe2(fds, (sa && sa->bInheritHandle) ? 0 : O_CLOEXEC) != 0) { w32_set_errno_error(errno); return FALSE; }
+	if(w32_pipe(fds, (sa && sa->bInheritHandle) ? 0 : O_CLOEXEC) != 0) { w32_set_errno_error(errno); return FALSE; }
 	*rd = w32_file_handle_for_fd(fds[0], true);
 	*wr = w32_file_handle_for_fd(fds[1], true);
 	return TRUE;

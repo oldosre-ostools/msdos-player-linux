@@ -4972,7 +4972,7 @@ int main(int argc, char *argv[], char *envp[])
 		} else if(_strnicmp(argv[i], "-pn", 3) == 0) {
 			printer_type = PRINTER_PCPR201;
 			_tcscpy_s(pipename, array_length(pipename), &argv[i][3]);
-			TCHAR *ptr = _tcschr(pipename, _T(','));
+			TCHAR *ptr = strchr(pipename, ',');
 			if(ptr != NULL) {
 				*ptr = _T('\0');
 				_tcscpy_s(pipeserv, array_length(pipeserv), ptr + 1);
@@ -7313,7 +7313,7 @@ const char *msdos_local_file_path(const char *path, int lfn)
 	
 	my_strcpy_s(tmp_path, sizeof(tmp_path), path);
 	
-	// fix lack of null terminator (çÇã¥î≈ VZ Editor)
+	// fix lack of null terminator (¬ç¬Ç¬ã¬¥¬î√Ö VZ Editor)
 	if(strncmp(tmp_path, "$IBMAIAS", 8) == 0) {
 		tmp_path[8] = '\0';
 	}
@@ -15449,9 +15449,9 @@ UINT16 pcbios_printer_sjis2jis(UINT16 sjis)
 	return((hi << 8) + lo);
 }
 
-// AXÉeÉNÉjÉJÉãÉäÉtÉ@ÉåÉìÉXÉKÉCÉh 1989
-// ïtò^10 ì˙ñ{åÍägí£PRINTER DRIVER NIOSäTédól
-// 6. ÉRÉìÉgÉçÅ[ÉãÉRÅ[ÉhÇÃâêÕ
+// AX¬Ée¬ÉN¬Éj¬ÉJ¬É¬ã¬É¬ä¬Ét¬É@¬É¬å¬É¬ì¬ÉX¬ÉK¬ÉC¬Éh 1989
+// ¬ït¬ò^10 ¬ì√∫¬ñ{¬å√™¬äg¬í¬£PRINTER DRIVER NIOS¬äT¬éd¬ól
+// 6. ¬ÉR¬É¬ì¬Ég¬É¬ç¬Å[¬É¬ã¬ÉR¬Å[¬Éh¬Ç√å¬â√∞¬ê√ç
 
 void pcbios_printer_out(int c, UINT8 data)
 {
@@ -23980,7 +23980,7 @@ inline void atok_int_6fh_66h()
 			CPU_AL = 0x01;
 		}
 #else
-		CPU_AL = 0x01; // mode = "Ç†òAÇqäø"
+		CPU_AL = 0x01; // mode = "¬Ç¬†¬òA¬Çq¬ä¬ø"
 #endif
 	} else {
 		CPU_AL = 0x00;
@@ -28201,7 +28201,9 @@ BOOL MyGetDefaultPrinter(LPTSTR pszBuffer, LPDWORD pcchBuffer)
 		if(dwLen == 0) {
 			SetLastError(ERROR_FILE_NOT_FOUND);
 		} else {
-			LPTSTR pComma = _tcschr((_TXCHAR *)szDevices, _T(','));
+			// plain char functions: TCHAR is always char here, the MBCS _tcs* mappings
+			// differ between MSVC and MinGW, and ',' is never a DBCS trail byte
+			LPTSTR pComma = strchr(szDevices, ',');
 			if(pComma != NULL) {
 				*pComma = _T('\0');
 			}
@@ -28210,7 +28212,7 @@ BOOL MyGetDefaultPrinter(LPTSTR pszBuffer, LPDWORD pcchBuffer)
 				*pcchBuffer = dwRequired;
 				SetLastError(ERROR_INSUFFICIENT_BUFFER);
 			} else {
-				_tcsncpy(pszBuffer, szDevices, *pcchBuffer);
+				strncpy(pszBuffer, szDevices, *pcchBuffer);
 				pszBuffer[*pcchBuffer - 1] = _T('\0');
 				*pcchBuffer = dwRequired;
 				bResult = TRUE;
@@ -30107,7 +30109,7 @@ void bop_req(UINT8 *opcode)
 				}
 				title[len] = '\0';
 			}
-			if(title != '\0') {
+			if(title[0] != '\0') {
 				char full_title[MAX_PATH];
 				my_snprintf(full_title, sizeof(full_title), "COMMAND.COM - %s", title);
 				MySetConsoleTitleA(full_title);
@@ -30241,7 +30243,7 @@ void dem_req(UINT8 func)
 		}
 		break;
 	case 0x04: // APPEND: Get Append Paths (ES:DI = dest buffer)
-		if(append_dirs == '\0') {
+		if(append_dirs[0] == '\0') {
 			psp_t *psp = (psp_t *)(mem + (current_psp << 4));
 			const char *env = msdos_env_get(psp->env_seg, "APPEND");
 				if(env != NULL) {
@@ -32089,6 +32091,14 @@ void vdd_finish()
 	}
 }
 
+
+// __try/__except: MSVC, and clang where the target has table-based SEH (32-bit
+// MinGW uses DWARF/SJLJ unwinding, where clang rejects __try)
+#if defined(_MSC_VER) || (defined(__clang__) && (defined(_WIN64) || !defined(__MINGW32__)) && \
+	(__clang_major__ > 3 || (__clang_major__ == 3 && __clang_minor__ >= 7)))
+#define MSDOS_HAVE_SEH
+#endif
+
 void vdd_req(char func)
 {
 	/*
@@ -32173,7 +32183,7 @@ void vdd_req(char func)
 		if (pfnInit) {
 			pIntelRegister = (X86_CONTEXT*)(((ULONG_PTR)bytIntelRegister + 15) & ~15);
 			vdd_store_intel_register();
-#if defined(_MSC_VER) || (defined(__clang__) && (__clang_major__ > 3 || (__clang_major__ == 3 && __clang_minor__ >= 7)))
+#if defined(MSDOS_HAVE_SEH)
 			__try {
 				pfnInit();
 			} __except(EXCEPTION_EXECUTE_HANDLER) {
@@ -32217,7 +32227,7 @@ void vdd_req(char func)
 		}
 		pIntelRegister = (X86_CONTEXT*)(((ULONG_PTR)bytIntelRegister + 15) & ~15);
 		vdd_store_intel_register();
-#if defined(_MSC_VER) || (defined(__clang__) && (__clang_major__ > 3 || (__clang_major__ == 3 && __clang_minor__ >= 7)))
+#if defined(MSDOS_HAVE_SEH)
 		__try {
 			vdd_modules[handle].dispatch();
 		} __except(EXCEPTION_EXECUTE_HANDLER) {

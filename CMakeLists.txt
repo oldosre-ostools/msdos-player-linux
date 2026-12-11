@@ -66,6 +66,24 @@ endif()
 if(MSDOS_WIN32 AND NOT MSVC)
 	set(MSDOS_MINGW ON)
 endif()
+
+# MSYS2's own gcc (/usr/bin/gcc, target x86_64-pc-msys) and Cygwin's build
+# programs that need msys-2.0.dll / cygwin1.dll and see a POSIX world, not
+# native Windows ones. It is easy to pick up by accident from a CLANG64 or
+# MINGW64 shell when that environment's toolchain is not installed.
+if(NOT MSDOS_WIN32)
+	check_c_source_compiles("#ifndef __CYGWIN__\n#error no\n#endif\nint main(void) { return 0; }" MSDOS_CYGWIN_RUNTIME)
+endif()
+option(MSDOS_ALLOW_CYGWIN "Allow building against the Cygwin/MSYS runtime (POSIX layer, unsupported)" OFF)
+if(MSDOS_CYGWIN_RUNTIME AND NOT MSDOS_ALLOW_CYGWIN)
+	message(FATAL_ERROR
+		"${CMAKE_CXX_COMPILER} (${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}) targets the Cygwin/MSYS runtime, "
+		"not native Windows. In MSYS2 install and use the toolchain of the environment you are in, e.g. for CLANG64:\n"
+		"  pacman -S mingw-w64-clang-x86_64-toolchain mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja\n"
+		"(MINGW64: mingw-w64-x86_64-..., UCRT64: mingw-w64-ucrt-x86_64-...), check that 'which cmake gcc clang' "
+		"points into /clang64/bin (or /mingw64/bin, /ucrt64/bin) rather than /usr/bin, and configure a fresh build "
+		"directory. Pass -DMSDOS_ALLOW_CYGWIN=ON to build the POSIX version against the Cygwin runtime anyway.")
+endif()
 if(MSDOS_WIN32)
 	check_c_source_compiles("#ifdef _WIN64\n#error 64-bit\n#endif\nint main(void) { return 0; }" MSDOS_WIN32_X86)
 endif()
@@ -90,6 +108,7 @@ if(MSVC)
 	target_compile_options(msdos_options INTERFACE /W3 /bigobj /wd4996 /wd4244 /wd4267 /wd4018
 		$<$<NOT:$<CONFIG:Debug>>:/GF /Gy /Oi /GS- /guard:cf->)
 else()
+	# MinGW's CRT only provides the MBCS _tcs* functions through this mapping
 	target_compile_definitions(msdos_options INTERFACE _MT _MB_MAP_DIRECT)
 	target_compile_options(msdos_options INTERFACE
 		-fno-strict-aliasing -fno-omit-frame-pointer
@@ -133,12 +152,18 @@ if(MSDOS_WIN32)
 		get_filename_component(_cc_name ${CMAKE_C_COMPILER} NAME_WE)
 		string(REGEX REPLACE "(gcc|clang|cc)$" "" _prefix "${_cc_name}")
 		get_filename_component(_cc_dir ${CMAKE_C_COMPILER} DIRECTORY)
-		find_program(MSDOS_WINDRES NAMES ${_prefix}windres windres HINTS ${_cc_dir} REQUIRED)
+		find_program(MSDOS_WINDRES NAMES ${_prefix}windres windres llvm-windres HINTS ${_cc_dir} REQUIRED)
 		set(_manifest_rc ${CMAKE_BINARY_DIR}/msdos_manifest.rc)
 		set(_manifest_obj ${CMAKE_BINARY_DIR}/msdos_manifest.o)
 		file(WRITE ${_manifest_rc} "1 24 \"vista.manifest\"\n")
+		# an unprefixed (llvm-)windres targets its own build's default machine
+		if(MSDOS_WIN32_X86)
+			set(_windres_target -F pe-i386)
+		else()
+			set(_windres_target -F pe-x86-64)
+		endif()
 		add_custom_command(OUTPUT ${_manifest_obj}
-			COMMAND ${MSDOS_WINDRES} -I ${CMAKE_SOURCE_DIR} -i ${_manifest_rc} -o ${_manifest_obj}
+			COMMAND ${MSDOS_WINDRES} ${_windres_target} -I ${CMAKE_SOURCE_DIR} -i ${_manifest_rc} -o ${_manifest_obj}
 			DEPENDS ${_manifest_rc} ${CMAKE_SOURCE_DIR}/vista.manifest
 			COMMENT "Embedding vista.manifest")
 		set_source_files_properties(${_manifest_obj} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
@@ -219,13 +244,13 @@ if(MSDOS_IA32)
 		# Visual C++ reads them correctly (see below)
 		set_source_files_properties(${_ia32_sources} PROPERTIES COMPILE_OPTIONS "/source-charset:.932")
 	else()
-		# Shift-JIS comments: some characters end in 0x5C (a backslash), which GCC
-		# would otherwise take as a line continuation eating the next line
-		set_source_files_properties(${_ia32_sources} PROPERTIES COMPILE_OPTIONS "-finput-charset=CP932")
+		# (the few Shift-JIS comments ending in byte 0x5C, which a byte-oriented
+		# compiler reads as a line continuation, are block comments in the tree,
+		# so GCC and clang need no -finput-charset, which clang lacks anyway)
 		set_source_files_properties(
 			${CMAKE_SOURCE_DIR}/np21_i386c/cpumem.cpp
 			${CMAKE_SOURCE_DIR}/np21_i386c/ia32/paging.cpp
-			PROPERTIES COMPILE_OPTIONS "-finput-charset=CP932;-include;${CMAKE_SOURCE_DIR}/cmake/np21_minmax.h")
+			PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/cmake/np21_minmax.h")
 	endif()
 endif()
 

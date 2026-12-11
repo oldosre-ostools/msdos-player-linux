@@ -20,6 +20,35 @@ jobs:
         name: msvc-${{ matrix.preset }}
         path: build/${{ matrix.preset }}/bin/Release/
 
+  msys2:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { sys: clang64, env: clang-x86_64 }
+          - { sys: ucrt64,  env: ucrt-x86_64 }
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+    - uses: actions/checkout@v4
+    - uses: msys2/setup-msys2@v2
+      with:
+        msystem: ${{ matrix.sys }}
+        install: >-
+          mingw-w64-${{ matrix.env }}-toolchain
+          mingw-w64-${{ matrix.env }}-cmake
+          mingw-w64-${{ matrix.env }}-ninja
+    - name: configure
+      run: cmake -B build -G Ninja
+    - name: build
+      run: cmake --build build --parallel
+    - uses: actions/upload-artifact@v4
+      with:
+        name: msys2-${{ matrix.sys }}
+        path: build/bin/
+
   mingw:
     runs-on: ubuntu-latest
     strategy:
