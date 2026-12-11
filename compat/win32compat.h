@@ -1925,6 +1925,12 @@ void w32_console_set_blink_source(const unsigned char *p, unsigned char mask);
 typedef int (*w32_frame_fn)(uint8_t *pixels, int max_w, int max_h, int *w, int *h, uint32_t *palette);
 int w32_graphics_available(void);
 void w32_graphics_show(w32_frame_fn fn);
+/* the pointer over the window: events (position 0..1 over the screen,
+   buttons bit 0 left, 1 right, 2 middle) and where to draw the DOS mouse
+   cursor (returns 0 when it is hidden) */
+typedef void (*w32_mouse_event_fn)(double fx, double fy, int buttons, int wheel);
+typedef int (*w32_mouse_cursor_fn)(double *fx, double *fy);
+void w32_window_set_mouse(w32_mouse_event_fn event, w32_mouse_cursor_fn cursor);
 FILE *w32_fopen(const char *name, const char *mode);
 int w32_remove(const char *name);
 int w32_rename(const char *from, const char *to);

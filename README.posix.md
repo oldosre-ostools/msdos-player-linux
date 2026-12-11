@@ -181,22 +181,43 @@ accepts either form, `MSDOS_PATH=/opt/tc/bin:/opt/dos` or
 When stdout is redirected (`msdos prog.exe > out.txt`, or a pipe), DOS
 `CR LF` line endings become Unix `LF`.
 
+## Mouse
+
+The INT 33h driver takes its input from wherever the program is shown:
+
+* In the terminal, once a program uses the mouse driver (or a PS/2 mouse
+  through INT 15h), xterm SGR mouse reporting (`?1000h ?1003h ?1006h`) is
+  switched on.
+  Most terminals support it (xterm, VTE/GNOME Terminal, Konsole, kitty,
+  foot, Windows Terminal, iTerm2). Hold Shift to select text with the
+  terminal as usual. Reporting is switched off on exit.
+* In the window (text or graphics), the host pointer is used. While the DOS
+  cursor is shown, the host cursor is hidden and the window draws the DOS
+  one: an arrow in graphics modes, an inverted cell in text modes.
+
+Coordinates follow the usual driver conventions: 8 units per character cell
+in text modes (16 in 40-column modes), 2 per pixel horizontally in 320-wide
+graphics modes, and 1 per pixel otherwise. The wheel reaches INT 33h-unaware
+programs as cursor keys, as before.
+
+For tests, `MSDOS_WINDOW_EVENTS="ms:move fx fy;ms:down b;ms:up b"` replays
+pointer events in the window (times in milliseconds since it opened,
+positions as fractions of the window, buttons 1–3).
+
 ## Not yet available on POSIX
 
 * Serial ports (`SUPPORT_UART`), printers (np21 printer emulation), VDDs.
 * Embedding a program into the executable (`-c`).
-* Mouse input in the terminal.
 * MIDI (MPU-401), Gravis Ultrasound; Sound Blaster recording.
 * Windows programs inside the emulator itself: they run on the host (above).
 * SVGA/VESA modes; graphics in the terminal itself.
-* Mouse input in the graphics window.
 
 ## Tests
 
 `tests/posix/run.sh` assembles small DOS programs (needs `nasm`) and runs
 them in a pseudo-terminal through a VT emulator (`pip install pyte`) to
 check glyphs, colours, blinking, files, scrolling and keyboard input, the
-keyboard controller and timer interrupts, graphics modes, whose frames
+keyboard controller and timer interrupts, graphics modes and the mouse, whose frames
 are drawn offscreen (`SDL_VIDEODRIVER=offscreen`, `MSDOS_WINDOW_DUMP`) and
 checked pixel by pixel with `tests/posix/gfxcheck.py`, and sound, recorded
 with `MSDOS_SOUND_WAV` and checked for the expected tones with

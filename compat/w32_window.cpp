@@ -144,6 +144,79 @@ static DWORD control_state(void)
 static std::atomic<bool> window_ok{false};
 static std::atomic<bool> window_quit{false};
 
+/* the DOS mouse: where the pointer events go, and where its cursor is */
+static std::atomic<w32_mouse_event_fn> mouse_ev{nullptr};
+static std::atomic<w32_mouse_cursor_fn> mouse_cur{nullptr};
+
+extern "C" void w32_window_set_mouse(w32_mouse_event_fn event, w32_mouse_cursor_fn cursor)
+{
+	mouse_ev = event;
+	mouse_cur = cursor;
+}
+
+/* the mouse driver's default arrow: X outline, . fill */
+static const char *const arrow[16] = {
+	"X           ",
+	"XX          ",
+	"X.X         ",
+	"X..X        ",
+	"X...X       ",
+	"X....X      ",
+	"X.....X     ",
+	"X......X    ",
+	"X.......X   ",
+	"X........X  ",
+	"X.....XXXXX ",
+	"X..X..X     ",
+	"X.X X..X    ",
+	"XX  X..X    ",
+	"X    X..X   ",
+	"     XXXX   ",
+};
+
+static void draw_arrow(uint32_t *px, int w, int h, int x0, int y0)
+{
+	for(int y = 0; y < 16; y++) {
+		for(int x = 0; arrow[y][x]; x++) {
+			int X = x0 + x, Y = y0 + y;
+			if(X < 0 || Y < 0 || X >= w || Y >= h) continue;
+			if(arrow[y][x] == 'X') px[Y * w + X] = 0xFF000000;
+			else if(arrow[y][x] == '.') px[Y * w + X] = 0xFFFFFFFF;
+		}
+	}
+}
+
+/* testing: MSDOS_WINDOW_EVENTS="ms:move fx fy;ms:down b;ms:up b;..." (times
+   from the window opening, b: 1 left, 2 right, 4 middle) */
+struct scripted { uint32_t at; char what; double fx, fy; int b; };
+static std::vector<scripted> load_script(void)
+{
+	std::vector<scripted> v;
+	const char *e = getenv("MSDOS_WINDOW_EVENTS");
+	if(!e) return v;
+	std::string s = e;
+	size_t a = 0;
+	while(a < s.size()) {
+		size_t b = s.find(';', a);
+		if(b == std::string::npos) b = s.size();
+		std::string item = s.substr(a, b - a);
+		scripted x = {0, 0, 0, 0, 0};
+		char what[16] = "";
+		unsigned at = 0;
+		double p1 = 0, p2 = 0;
+		int n = sscanf(item.c_str(), "%u:%15s %lf %lf", &at, what, &p1, &p2);
+		if(n >= 2) {
+			x.at = at;
+			x.what = what[0];
+			if(x.what == 'm') { x.fx = p1; x.fy = p2; }
+			else x.b = (int)p1;
+			v.push_back(x);
+		}
+		a = b + 1;
+	}
+	return v;
+}
+
 static void draw(uint32_t *px, int pitch_px, const con_snapshot &s, bool blink_on, bool cursor_on)
 {
 	int W = s.w * 9;
@@ -221,6 +294,27 @@ static void window_thread(bool text)
 	uint32_t palette[256];
 	con_snapshot snap, last;
 	bool last_blink = false, last_cursor = false, have_last = false;
+	int logical_w = 4 * 160, logical_h = 3 * 160;	/* what mouse coordinates refer to */
+	int mbuttons = 0;
+	double mfx = 0.5, mfy = 0.5;
+	double last_cfx = -1, last_cfy = -1;
+	bool system_cursor = true;
+	std::vector<scripted> script = load_script();
+	size_t script_pos = 0;
+	uint32_t t_open = SDL_GetTicks();
+	auto mouse_to_dos = [&]() {
+		w32_mouse_event_fn f = mouse_ev.load();
+		if(f) f(mfx, mfy, mbuttons, 0);
+	};
+	auto mouse_at = [&](int x, int y) {
+		mfx = logical_w > 0 ? (double)x / logical_w : 0;
+		mfy = logical_h > 0 ? (double)y / logical_h : 0;
+		if(mfx < 0) mfx = 0;
+		if(mfy < 0) mfy = 0;
+		if(mfx > 0.9999) mfx = 0.9999;
+		if(mfy > 0.9999) mfy = 0.9999;
+	};
+	auto button_bit = [](Uint8 b) { return b == SDL_BUTTON_LEFT ? 1 : b == SDL_BUTTON_RIGHT ? 2 : b == SDL_BUTTON_MIDDLE ? 4 : 0; };
 	std::string last_title;
 	const char *dump = getenv("MSDOS_WINDOW_DUMP");	/* testing: save each new frame */
 
@@ -268,21 +362,51 @@ static void window_thread(bool text)
 				case SDL_WINDOWEVENT:
 					have_last = false;	/* exposed/resized: redraw */
 					break;
+				case SDL_MOUSEMOTION:
+					mouse_at(ev.motion.x, ev.motion.y);
+					mouse_to_dos();
+					break;
+				case SDL_MOUSEBUTTONDOWN:
+				case SDL_MOUSEBUTTONUP:
+					mouse_at(ev.button.x, ev.button.y);
+					if(ev.type == SDL_MOUSEBUTTONDOWN) mbuttons |= button_bit(ev.button.button);
+					else mbuttons &= ~button_bit(ev.button.button);
+					mouse_to_dos();
+					break;
 				default:
 					break;
 				}
 			} while(SDL_PollEvent(&ev));
 		}
+		while(script_pos < script.size() && SDL_GetTicks() - t_open >= script[script_pos].at) {
+			const scripted &e = script[script_pos++];
+			if(e.what == 'm') { mfx = e.fx; mfy = e.fy; }
+			else if(e.what == 'd') mbuttons |= e.b;
+			else if(e.what == 'u') mbuttons &= ~e.b;
+			mouse_to_dos();
+		}
+		/* the DOS mouse cursor, drawn by us while the driver shows it */
+		double cfx = 0, cfy = 0;
+		w32_mouse_cursor_fn cf = mouse_cur.load();
+		bool dos_cursor = cf && cf(&cfx, &cfy);
+		if(dos_cursor == system_cursor) {
+			system_cursor = !dos_cursor;
+			SDL_ShowCursor(system_cursor ? SDL_ENABLE : SDL_DISABLE);
+		}
+		if(!dos_cursor) cfx = cfy = -1;
 		w32_frame_fn fn = frame_src.load();
 		int gw = 0, gh = 0;
 		if(fn && fn(indexed.data(), 1024, 768, &gw, &gh, palette) && gw > 0 && gh > 0) {
 			/* graphics: every frame, the program may change the palette only */
 			if(!tex_graphics || gw != tex_w || gh != tex_h) {
 				set_texture(gw, gh, true);
-				SDL_RenderSetLogicalSize(ren, 4 * 160, 3 * 160);
+				logical_w = 4 * 160;
+				logical_h = 3 * 160;
+				SDL_RenderSetLogicalSize(ren, logical_w, logical_h);
 			}
 			const uint8_t *src = indexed.data();
 			for(size_t i = 0, n = (size_t)gw * gh; i < n; i++) pixels[i] = palette[src[i]];
+			if(dos_cursor) draw_arrow(pixels.data(), gw, gh, (int)(cfx * gw), (int)(cfy * gh));
 			present();
 			have_last = false;
 			continue;
@@ -300,20 +424,33 @@ static void window_thread(bool text)
 		bool changed = !have_last || snap.w != last.w || snap.h != last.h || snap.cells != last.cells ||
 			snap.cx != last.cx || snap.cy != last.cy || snap.cursor_visible != last.cursor_visible ||
 			snap.cursor_size != last.cursor_size || snap.blink_enabled != last.blink_enabled ||
-			blink != last_blink || cursor != last_cursor;
+			blink != last_blink || cursor != last_cursor || cfx != last_cfx || cfy != last_cfy;
 		if(!changed) continue;
 		if(tex_graphics || snap.w * 9 != tex_w || snap.h * 16 != tex_h) {
 			set_texture(snap.w * 9, snap.h * 16, false);
 			/* 4:3 for 25 (and 50) line modes, square cells otherwise */
 			int lw = 4 * 120, lh = 3 * 120;
 			if(snap.h != 25 && snap.h != 50 && snap.h != 43) { lw = tex_w; lh = tex_h; }
+			logical_w = lw;
+			logical_h = lh;
 			SDL_RenderSetLogicalSize(ren, lw, lh);
 		}
 		draw(pixels.data(), tex_w, snap, blink, cursor);
+		if(dos_cursor && snap.w > 0 && snap.h > 0) {
+			/* text modes: the driver's default cursor inverts the cell */
+			int cx = (int)(cfx * snap.w), cy = (int)(cfy * snap.h);
+			for(int y = cy * 16; y < (cy + 1) * 16 && y < tex_h; y++) {
+				for(int x = cx * 9; x < (cx + 1) * 9 && x < tex_w; x++) {
+					pixels[(size_t)y * tex_w + x] ^= 0x00FFFFFF;
+				}
+			}
+		}
 		present();
 		last = snap;
 		last_blink = blink;
 		last_cursor = cursor;
+		last_cfx = cfx;
+		last_cfy = cfy;
 		have_last = true;
 	}
 	if(tex) SDL_DestroyTexture(tex);

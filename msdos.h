@@ -645,6 +645,9 @@ void beep_update();
 UINT8 video_card_type = VIDEO_CARD_VGA;
 bool vga_enabled = false;	// graphics modes are shown (a window can be opened)
 void pcbios_gfx_teletype(UINT8 ch, UINT8 color, int page);
+void mouse_video_mode_changed();
+void mouse_apply(int x, int y, bool moved, int buttons);
+void mouse_host_init();
 
 UINT8 crtc_addr = 0;
 UINT8 crtc_regs[32] = {0};

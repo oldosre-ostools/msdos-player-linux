@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -113,6 +113,29 @@ snd "Sound Blaster: 8-bit auto-init DMA, IRQs" SB.COM "SB DSP 0405, 8-bit IRQs: 
 snd "Sound Blaster: SB16 16-bit DMA IRQ" SB.COM "16-bit IRQs: 1" 0.1 0.8 505
 snd "Sound Blaster: direct DAC from an 8 kHz timer" DAC.COM "" 0.05 0.4 500
 snd "PC speaker: bit-banged on port 61h from an 8 kHz timer" BANG.COM "" 0.05 0.4 500
+
+# INT 33h mouse: xterm SGR reports in the terminal (8 units per cell)
+out=$(run --timeout 8 --keys '<1500>|\x1b[<35;30;10M|<200>|\x1b[<0;41;13M|<300>|\x1b[<0;43;14m|<500>' "$bin" MOUSE.COM)
+check "terminal mouse: position, press and release counters" "click 320,96 presses 1 at 320,96 releases 1 at 336,104" "$out"
+# ... and the pointer in the graphics window (mode 13h: 640x200 virtual)
+rm -f "$work/frame.bmp"
+out=$(SDL_VIDEODRIVER=offscreen MSDOS_WINDOW_DUMP="$work/frame.bmp" \
+	MSDOS_WINDOW_EVENTS="600:move 0.5 0.5;900:move 0.25 0.75;1100:down 1;1400:move 0.5 0.25;1600:up 1" \
+	run --timeout 10 "$bin" MOUSE.COM G)
+if [ ! -f "$work/frame.bmp" ]; then
+	echo "skip window mouse (no graphics window: built without SDL2?)"
+else
+	check "window mouse in mode 13h" "click 160,150 presses 1 at 160,150 releases 1 at 320,50" "$out"
+	rm -f "$work/frame.bmp"
+	SDL_VIDEODRIVER=offscreen MSDOS_WINDOW_DUMP="$work/frame.bmp" MSDOS_WINDOW_EVENTS="500:move 0.5 0.5" \
+		run --timeout 9 "$bin" MOUSE.COM G >/dev/null
+	if python3 "$here/gfxcheck.py" "$work/frame.bmp" 320x200 160,100=000000 161,102=FFFFFF 165,108=FFFFFF 150,100=000000; then
+		echo "ok   window mouse: arrow pointer drawn"
+	else
+		echo "FAIL window mouse: arrow pointer drawn"; fails=$((fails + 1))
+	fi
+fi
+
 
 # Windows programs go to a launcher (Wine); a stand-in records its calls
 for k in win16 win32 os2 dll16; do

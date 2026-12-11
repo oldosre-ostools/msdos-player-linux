@@ -86,6 +86,13 @@ static struct termios saved_tio;
 static bool have_saved_tio = false;
 static int term_cols = 80, term_rows = 25;
 static int origin_row = 0;	/* terminal row (0-based) of buffer row 0 */
+
+/* mouse: reported by the terminal (xterm SGR protocol) while a program has
+   console mouse input on, i.e. ENABLE_MOUSE_INPUT without quick edit, as
+   msdos sets it when a DOS program uses the mouse */
+static bool mouse_reporting = false;
+static DWORD mouse_buttons = 0;
+static void update_mouse_reporting(void);
 static bool truecolor = false;
 static bool kitty_keys = false;
 static std::atomic<bool> resize_flag{false};
@@ -247,6 +254,14 @@ int w32_graphics_available(void)
 #endif
 }
 
+#ifndef HAVE_SDL2
+void w32_window_set_mouse(w32_mouse_event_fn event, w32_mouse_cursor_fn cursor)
+{
+	(void)event;
+	(void)cursor;
+}
+#endif
+
 void w32_graphics_show(w32_frame_fn fn)
 {
 #ifdef HAVE_SDL2
@@ -371,6 +386,7 @@ static void ensure_active(void)
 	for(auto &t : touched) t = 0;
 	scroll_pending = 0;
 	active = true;
+	update_mouse_reporting();	/* a program may have the mouse on already */
 	static bool threads = false;
 	if(!threads) {
 		threads = true;
@@ -401,6 +417,10 @@ void w32_console_shutdown(void)
 	render_now();
 	std::string s = "\x1b[0m";
 	if(kitty_keys) s += "\x1b[<u";
+	if(mouse_reporting) {
+		s += "\x1b[?1006l\x1b[?1003l\x1b[?1000l";
+		mouse_reporting = false;
+	}
 	/* leave the shell cursor just after the program's cursor */
 	char b[32];
 	int row = origin_row + cur_y + 1;
@@ -1248,6 +1268,17 @@ static void set_title_utf8(const std::string &t)
 extern "C" BOOL SetConsoleTitleA(LPCSTR t) { set_title_utf8(w32_mb_to_utf8(t, CP_ACP)); return TRUE; }
 extern "C" BOOL SetConsoleTitleW(LPCWSTR t) { set_title_utf8(w32_w16_to_utf8(t)); return TRUE; }
 
+static void update_mouse_reporting(void)
+{
+	bool quick_edit = (in_mode & ENABLE_EXTENDED_FLAGS) && (in_mode & ENABLE_QUICK_EDIT_MODE);
+	bool want = active && !window_mode && tty_fd >= 0 && (in_mode & ENABLE_MOUSE_INPUT) && !quick_edit;
+	if(want == mouse_reporting) return;
+	/* any-event tracking (the DOS cursor follows the pointer), SGR coordinates */
+	tty_write(want ? "\x1b[?1000h\x1b[?1003h\x1b[?1006h" : "\x1b[?1006l\x1b[?1003l\x1b[?1000l");
+	mouse_reporting = want;
+	mouse_buttons = 0;
+}
+
 extern "C" BOOL GetConsoleMode(HANDLE h, LPDWORD mode)
 {
 	std::lock_guard<std::recursive_mutex> g(con_lock);
@@ -1259,7 +1290,11 @@ extern "C" BOOL GetConsoleMode(HANDLE h, LPDWORD mode)
 extern "C" BOOL SetConsoleMode(HANDLE h, DWORD mode)
 {
 	std::lock_guard<std::recursive_mutex> g(con_lock);
-	if(h == (HANDLE)con_in_obj && con_in_obj) { in_mode = mode; return TRUE; }
+	if(h == (HANDLE)con_in_obj && con_in_obj) {
+		in_mode = mode;
+		update_mouse_reporting();
+		return TRUE;
+	}
 	if(h == (HANDLE)con_out_obj && con_out_obj) { out_mode = mode; return TRUE; }
 	SetLastError(ERROR_INVALID_HANDLE);
 	return FALSE;
@@ -1648,6 +1683,40 @@ static size_t parse_input(const std::string &s, bool flush)
 		DWORD ctrl = mods > 0 ? mods_to_ctrl(mods) : 0;
 		if(params.size() && params[0] == '?') {
 			/* replies (e.g. to the kitty query) arriving late: ignore */
+			return i + 1;
+		}
+		if(params.size() && params[0] == '<' && (fin == 'M' || fin == 'm')) {
+			/* SGR mouse: CSI < button ; column ; row M (press/motion) or m (release) */
+			long b = P(0, 0, 0), x = P(1, 0, 1) - 1, y = P(2, 0, 1) - 1 - origin_row;
+			INPUT_RECORD r;
+			memset(&r, 0, sizeof(r));
+			r.EventType = MOUSE_EVENT;
+			if(x < 0) x = 0;
+			if(y < 0) y = 0;
+			if(x >= width) x = width - 1;
+			if(y >= height) y = height - 1;
+			r.Event.MouseEvent.dwMousePosition.X = (SHORT)x;
+			r.Event.MouseEvent.dwMousePosition.Y = (SHORT)y;
+			DWORD mctrl = 0;
+			if(b & 4) mctrl |= SHIFT_PRESSED;
+			if(b & 8) mctrl |= LEFT_ALT_PRESSED;
+			if(b & 16) mctrl |= LEFT_CTRL_PRESSED;
+			r.Event.MouseEvent.dwControlKeyState = mctrl | (mod_state & (CAPSLOCK_ON | NUMLOCK_ON | SCROLLLOCK_ON));
+			static const DWORD bits[3] = { FROM_LEFT_1ST_BUTTON_PRESSED, FROM_LEFT_2ND_BUTTON_PRESSED, RIGHTMOST_BUTTON_PRESSED };
+			if(b & 64) {
+				/* wheel: 64 up, 65 down */
+				r.Event.MouseEvent.dwEventFlags = MOUSE_WHEELED;
+				r.Event.MouseEvent.dwButtonState = mouse_buttons | ((DWORD)(WORD)((b & 1) ? -120 : 120) << 16);
+			} else {
+				if(b & 32) {
+					r.Event.MouseEvent.dwEventFlags = MOUSE_MOVED;
+				} else if((b & 3) != 3) {
+					if(fin == 'M') mouse_buttons |= bits[b & 3];
+					else mouse_buttons &= ~bits[b & 3];
+				}
+				r.Event.MouseEvent.dwButtonState = mouse_buttons;
+			}
+			if(mouse_reporting) inq.push_back(r);
 			return i + 1;
 		}
 		switch(fin) {

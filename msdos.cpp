@@ -4788,6 +4788,8 @@ int main(int argc, char *argv[], char *envp[])
 #endif
 	// graphics modes in a window (SDL2)
 	vga_enabled = w32_graphics_available() != 0;
+	// the window's pointer drives the DOS mouse
+	mouse_host_init();
 	is_nt_40_or_later = is_greater_windows_version( 4, 0, 0, 0);
 	is_win2k_or_later = is_greater_windows_version( 5, 0, 0, 0);
 	is_winxp_or_later = is_greater_windows_version( 5, 1, 0, 0);
@@ -5919,8 +5921,160 @@ void clear_scr_buffer(WORD attr)
 	}
 }
 
+// ---------------------------------------------------------------------------
+// mouse: console mouse events (Windows console, terminal) and the window's
+// pointer both end up in mouse_apply(), in INT 33h coordinates
+// ---------------------------------------------------------------------------
+
+// the screen in cells (text) or pixels (graphics), and INT 33h units per cell/pixel
+static void mouse_geometry(int *w, int *h, int *sx, int *sy)
+{
+	const vga_bios_mode *b = vga_graphics_active() ? vga_bios_info() : NULL;
+	if(b != NULL) {
+		*w = b->width;
+		*h = b->height;
+		*sx = (b->width <= 320) ? 2 : 1;	// 320-pixel modes count 0-639
+		*sy = 1;
+	} else {
+		*w = scr_width;
+		*h = scr_height;
+		*sx = (scr_width <= 40) ? 16 : 8;
+		*sy = 8;
+	}
+}
+
+// INT 33h positions are multiples of 8 in text modes (whole cells)
+static int mouse_grid_mask_x()
+{
+	int w, h, sx, sy;
+	mouse_geometry(&w, &h, &sx, &sy);
+	return ~(sx - 1);
+}
+
+static int mouse_grid_mask_y()
+{
+	int w, h, sx, sy;
+	mouse_geometry(&w, &h, &sx, &sy);
+	return ~(sy - 1);
+}
+
+void mouse_video_mode_changed()
+{
+	int w, h, sx, sy;
+	mouse_geometry(&w, &h, &sx, &sy);
+	mouse.min_position.x = 0;
+	mouse.min_position.y = 0;
+	mouse.max_position.x = w * sx - 1;
+	mouse.max_position.y = h * sy - 1;
+	if(vga_graphics_active()) {
+		// like a mouse driver after a mode set: in the middle
+		mouse.position.x = (mouse.max_position.x + 1) / 2;
+		mouse.position.y = (mouse.max_position.y + 1) / 2;
+	}
+}
+
+// buttons: bit 0 left, bit 1 right, bit 2 middle
+void mouse_apply(int x, int y, bool moved, int buttons)
+{
+	if(moved && (mouse.hidden == 0 || mouse.enabled_ps2)) {
+		if(mouse.position.x != x || mouse.position.y != y) {
+			mouse.position.x = x;
+			mouse.position.y = y;
+			mouse.status |= 1;
+			mouse.status_alt |= 1;
+		}
+	}
+	for(int j = 0; j < MAX_MOUSE_BUTTONS; j++) {
+		bool prev_status = mouse.buttons[j].status;
+		mouse.buttons[j].status = ((buttons >> j) & 1) != 0;
+		if(!prev_status && mouse.buttons[j].status) {
+			mouse.buttons[j].pressed_times++;
+			mouse.buttons[j].pressed_position.x = mouse.position.x;
+			mouse.buttons[j].pressed_position.y = mouse.position.y;
+			if(j < 2) {
+				mouse.status_alt |= 2 << (j * 2);
+			}
+			mouse.status |= 2 << (j * 2);
+		} else if(prev_status && !mouse.buttons[j].status) {
+			mouse.buttons[j].released_times++;
+			mouse.buttons[j].released_position.x = mouse.position.x;
+			mouse.buttons[j].released_position.y = mouse.position.y;
+			if(j < 2) {
+				mouse.status_alt |= 4 << (j * 2);
+			}
+			mouse.status |= 4 << (j * 2);
+		}
+	}
+}
+
+// pointer events from the window (its own thread), applied on the CPU thread
+struct mouse_host_event_t { double fx, fy; int buttons; };
+static CRITICAL_SECTION mouse_host_lock;
+static bool mouse_host_lock_ready = false;
+static mouse_host_event_t mouse_host_queue[256];
+static int mouse_host_head = 0, mouse_host_tail = 0;
+
+static void mouse_host_event(double fx, double fy, int buttons, int wheel)
+{
+	(void)wheel;
+	if(!mouse_host_lock_ready) {
+		return;
+	}
+	EnterCriticalSection(&mouse_host_lock);
+	int next = (mouse_host_head + 1) & 255;
+	if(next != mouse_host_tail) {
+		mouse_host_queue[mouse_host_head].fx = fx;
+		mouse_host_queue[mouse_host_head].fy = fy;
+		mouse_host_queue[mouse_host_head].buttons = buttons;
+		mouse_host_head = next;
+	}
+	LeaveCriticalSection(&mouse_host_lock);
+}
+
+static void mouse_host_drain()
+{
+	if(!mouse_host_lock_ready || mouse_host_head == mouse_host_tail) {
+		return;
+	}
+	EnterCriticalSection(&mouse_host_lock);
+	while(mouse_host_tail != mouse_host_head) {
+		mouse_host_event_t e = mouse_host_queue[mouse_host_tail];
+		mouse_host_tail = (mouse_host_tail + 1) & 255;
+		int w, h, sx, sy;
+		mouse_geometry(&w, &h, &sx, &sy);
+		int px = (int)(e.fx * w), py = (int)(e.fy * h);
+		px = max(0, min(w - 1, px));
+		py = max(0, min(h - 1, py));
+		mouse_apply(px * sx, py * sy, true, e.buttons);
+	}
+	LeaveCriticalSection(&mouse_host_lock);
+}
+
+// for the window: the DOS mouse cursor, where it is drawn (0..1), if shown
+static int mouse_host_cursor(double *fx, double *fy)
+{
+	if(mouse.hidden != 0) {
+		return 0;
+	}
+	int w, h, sx, sy;
+	mouse_geometry(&w, &h, &sx, &sy);
+	int x = max(mouse.min_position.x, min(mouse.max_position.x, mouse.position.x));
+	int y = max(mouse.min_position.y, min(mouse.max_position.y, mouse.position.y));
+	*fx = ((double)(x / sx) + (sx > 2 ? 0.5 : 0.0)) / w;
+	*fy = ((double)(y / sy) + (sy > 1 ? 0.5 : 0.0)) / h;
+	return 1;
+}
+
+void mouse_host_init()
+{
+	InitializeCriticalSection(&mouse_host_lock);
+	mouse_host_lock_ready = true;
+	w32_window_set_mouse(mouse_host_event, mouse_host_cursor);
+}
+
 bool update_console_input()
 {
+	mouse_host_drain();
 	enter_input_lock();
 	
 	DWORD dwNumberOfEvents = 0;
@@ -5933,50 +6087,29 @@ bool update_console_input()
 		if(ReadConsoleInputA(hConIn, ir, 16, &dwRead)) {
 			for(int i = 0; i < dwRead; i++) {
 				if(ir[i].EventType & MOUSE_EVENT) {
-					if(ir[i].Event.MouseEvent.dwEventFlags & MOUSE_MOVED) {
-						if(mouse.hidden == 0 || mouse.enabled_ps2) {
-							// NOTE: if restore_console_size, console is not scrolled
-							if(!restore_console_size && csbi.srWindow.Bottom == 0 && !use_vt) {
-								GetConsoleScreenBufferInfo(hConOut, &csbi);
-							}
-							// FIXME: character size is always 8x8 ???
-							int x = 8 * (ir[i].Event.MouseEvent.dwMousePosition.X);
-							int y = 8 * (ir[i].Event.MouseEvent.dwMousePosition.Y - csbi.srWindow.Top);
-							
-							if(mouse.position.x != x || mouse.position.y != y) {
-								mouse.position.x = x;
-								mouse.position.y = y;
-								mouse.status |= 1;
-								mouse.status_alt |= 1;
-							}
-						}
+					// NOTE: if restore_console_size, console is not scrolled
+					if(!restore_console_size && csbi.srWindow.Bottom == 0 && !use_vt) {
+						GetConsoleScreenBufferInfo(hConOut, &csbi);
 					}
-					for(int j = 0; j < MAX_MOUSE_BUTTONS; j++) {
-						static const DWORD bits[] = {
-							FROM_LEFT_1ST_BUTTON_PRESSED,	// left
-							RIGHTMOST_BUTTON_PRESSED,	// right
-							FROM_LEFT_2ND_BUTTON_PRESSED,	// middle
-						};
-						bool prev_status = mouse.buttons[j].status;
-						mouse.buttons[j].status = ((ir[i].Event.MouseEvent.dwButtonState & bits[j]) != 0);
-						
-						if(!prev_status && mouse.buttons[j].status) {
-							mouse.buttons[j].pressed_times++;
-							mouse.buttons[j].pressed_position.x = mouse.position.x;
-							mouse.buttons[j].pressed_position.y = mouse.position.y;
-							if(j < 2) {
-								mouse.status_alt |= 2 << (j * 2);
-							}
-							mouse.status |= 2 << (j * 2);
-						} else if(prev_status && !mouse.buttons[j].status) {
-							mouse.buttons[j].released_times++;
-							mouse.buttons[j].released_position.x = mouse.position.x;
-							mouse.buttons[j].released_position.y = mouse.position.y;
-							if(j < 2) {
-								mouse.status_alt |= 4 << (j * 2);
-							}
-							mouse.status |= 4 << (j * 2);
+					{
+						// the cell under the pointer, in INT 33h units
+						int w, h, sx, sy;
+						mouse_geometry(&w, &h, &sx, &sy);
+						int cx = ir[i].Event.MouseEvent.dwMousePosition.X;
+						int cy = ir[i].Event.MouseEvent.dwMousePosition.Y - csbi.srWindow.Top;
+						int x, y;
+						if(vga_graphics_active()) {
+							// a console cell over a graphics screen: its middle pixel
+							x = (int)((cx + 0.5) * w / max(1, (int)scr_width)) * sx;
+							y = (int)((cy + 0.5) * h / max(1, (int)scr_height)) * sy;
+						} else {
+							x = cx * sx;
+							y = cy * sy;
 						}
+						DWORD st = ir[i].Event.MouseEvent.dwButtonState;
+						int buttons = ((st & FROM_LEFT_1ST_BUTTON_PRESSED) ? 1 : 0) | ((st & RIGHTMOST_BUTTON_PRESSED) ? 2 : 0) | ((st & FROM_LEFT_2ND_BUTTON_PRESSED) ? 4 : 0);
+						// every event carries the pointer position, button changes too
+						mouse_apply(x, y, true, buttons);
 					}
 					if(ir[i].Event.MouseEvent.dwEventFlags & MOUSE_WHEELED) {
 						INT16 wheeldir = (INT16)(ir[i].Event.MouseEvent.dwButtonState >> 16);
@@ -12252,6 +12385,7 @@ void pcbios_set_graphics_mode(int mode, bool clear)
 	}
 	// nothing at B8000h is mirrored to the console while in graphics
 	text_vram_top_address = text_vram_end_address = 0;
+	mouse_video_mode_changed();
 	pcbios_graphics_window(true);
 }
 
@@ -12260,6 +12394,7 @@ void pcbios_leave_graphics_mode()
 	if(vga_graphics_active()) {
 		vga_set_text();
 		pcbios_graphics_window(false);
+		mouse_video_mode_changed();
 	}
 }
 
@@ -22939,8 +23074,8 @@ inline void msdos_int_33h_0003h()
 		update_console_input();
 //	}
 	CPU_BX = mouse.get_buttons();
-	CPU_CX = max(mouse.min_position.x & ~7, min(mouse.max_position.x & ~7, mouse.position.x));
-	CPU_DX = max(mouse.min_position.y & ~7, min(mouse.max_position.y & ~7, mouse.position.y));
+	CPU_CX = max(mouse.min_position.x, min(mouse.max_position.x, mouse.position.x)) & mouse_grid_mask_x();
+	CPU_DX = max(mouse.min_position.y, min(mouse.max_position.y, mouse.position.y)) & mouse_grid_mask_y();
 }
 
 inline void msdos_int_33h_0004h()
@@ -22957,8 +23092,8 @@ inline void msdos_int_33h_0005h()
 	if(CPU_BX < MAX_MOUSE_BUTTONS) {
 		int idx = CPU_BX;
 		CPU_BX = min(mouse.buttons[idx].pressed_times, 0x7fff);
-		CPU_CX = max(mouse.min_position.x & ~7, min(mouse.max_position.x & ~7, mouse.buttons[idx].pressed_position.x));
-		CPU_DX = max(mouse.min_position.y & ~7, min(mouse.max_position.y & ~7, mouse.buttons[idx].pressed_position.y));
+		CPU_CX = max(mouse.min_position.x, min(mouse.max_position.x, mouse.buttons[idx].pressed_position.x)) & mouse_grid_mask_x();
+		CPU_DX = max(mouse.min_position.y, min(mouse.max_position.y, mouse.buttons[idx].pressed_position.y)) & mouse_grid_mask_y();
 		mouse.buttons[idx].pressed_times = 0;
 	} else {
 		CPU_BX = CPU_CX = CPU_DX = 0x0000;
@@ -22974,8 +23109,8 @@ inline void msdos_int_33h_0006h()
 	if(CPU_BX < MAX_MOUSE_BUTTONS) {
 		int idx = CPU_BX;
 		CPU_BX = min(mouse.buttons[idx].released_times, 0x7fff);
-		CPU_CX = max(mouse.min_position.x & ~7, min(mouse.max_position.x & ~7, mouse.buttons[idx].released_position.x));
-		CPU_DX = max(mouse.min_position.y & ~7, min(mouse.max_position.y & ~7, mouse.buttons[idx].released_position.y));
+		CPU_CX = max(mouse.min_position.x, min(mouse.max_position.x, mouse.buttons[idx].released_position.x)) & mouse_grid_mask_x();
+		CPU_DX = max(mouse.min_position.y, min(mouse.max_position.y, mouse.buttons[idx].released_position.y)) & mouse_grid_mask_y();
 		mouse.buttons[idx].released_times = 0;
 	} else {
 		CPU_BX = CPU_CX = CPU_DX = 0x0000;
@@ -26130,8 +26265,8 @@ void msdos_syscall(unsigned num)
 		if(mouse.status_irq && mouse.call_addr.dw) {
 			CPU_AX = mouse.status_irq;
 			CPU_BX = mouse.get_buttons();
-			CPU_CX = max(mouse.min_position.x & ~7, min(mouse.max_position.x & ~7, mouse.position.x));
-			CPU_DX = max(mouse.min_position.y & ~7, min(mouse.max_position.y & ~7, mouse.position.y));
+			CPU_CX = max(mouse.min_position.x, min(mouse.max_position.x, mouse.position.x)) & mouse_grid_mask_x();
+			CPU_DX = max(mouse.min_position.y, min(mouse.max_position.y, mouse.position.y)) & mouse_grid_mask_y();
 			CPU_SI = CPU_CX * mouse.mickey.x / 8;
 			CPU_DI = CPU_DX * mouse.mickey.y / 8;
 			
@@ -26148,8 +26283,8 @@ void msdos_syscall(unsigned num)
 			if((mouse.status_irq_alt & (1 << i)) && mouse.call_addr_alt[i].dw) {
 				CPU_AX = mouse.status_irq_alt;
 				CPU_BX = mouse.get_buttons();
-				CPU_CX = max(mouse.min_position.x & ~7, min(mouse.max_position.x & ~7, mouse.position.x));
-				CPU_DX = max(mouse.min_position.y & ~7, min(mouse.max_position.y & ~7, mouse.position.y));
+				CPU_CX = max(mouse.min_position.x, min(mouse.max_position.x, mouse.position.x)) & mouse_grid_mask_x();
+				CPU_DX = max(mouse.min_position.y, min(mouse.max_position.y, mouse.position.y)) & mouse_grid_mask_y();
 				CPU_SI = CPU_CX * mouse.mickey.x / 8;
 				CPU_DI = CPU_DX * mouse.mickey.y / 8;
 				

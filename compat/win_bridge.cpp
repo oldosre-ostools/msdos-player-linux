@@ -179,6 +179,7 @@ extern "C" int w32_graphics_available(void) { return 0; }
 extern "C" void w32_graphics_show(w32_frame_fn) {}
 extern "C" void w32_window_startup(void (*close_handler)(void)) { close_fn = close_handler; }
 extern "C" void w32_window_shutdown(void) {}
+extern "C" void w32_window_set_mouse(w32_mouse_event_fn, w32_mouse_cursor_fn) {}
 
 #endif	/* HAVE_SDL2 */
 
