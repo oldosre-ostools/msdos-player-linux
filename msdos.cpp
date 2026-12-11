@@ -7,6 +7,7 @@
 
 #include "common.h"
 #include "msdos.h"
+#include "vga.h"
 
 void exit_handler();
 
@@ -1488,6 +1489,9 @@ UINT32 read_byte(UINT32 byteaddress)
 {
 	UINT8 ret;
 	check_bp(byteaddress, &rd_break_point, 1);
+	if(byteaddress - vga_win_lo < vga_win_size) {
+		return vga_mem_read(byteaddress);
+	}
 	if(byteaddress < MAX_MEM) {
 		ret = mem[byteaddress];
 	} else if((ADDR_MASK == 0xffffffff) && (byteaddress >= 0xffff8000)) {
@@ -1509,6 +1513,9 @@ UINT32 read_word(UINT32 byteaddress)
 {
 	UINT16 ret;
 	check_bp(byteaddress, &rd_break_point, 2);
+	if(byteaddress - vga_win_lo < vga_win_size) {
+		return vga_mem_read(byteaddress) | (vga_mem_read(byteaddress + 1) << 8);
+	}
 	if(byteaddress < MAX_MEM - 1) {
 		if(byteaddress == 0x41c) {
 			// pointer to first free slot in keyboard buffer
@@ -1538,6 +1545,10 @@ UINT32 read_dword(UINT32 byteaddress)
 {
 	UINT32 ret;
 	check_bp(byteaddress, &rd_break_point, 4);
+	if(byteaddress - vga_win_lo < vga_win_size) {
+		return vga_mem_read(byteaddress) | (vga_mem_read(byteaddress + 1) << 8) |
+		       (vga_mem_read(byteaddress + 2) << 16) | ((UINT32)vga_mem_read(byteaddress + 3) << 24);
+	}
 	if(byteaddress < MAX_MEM - 3) {
 		ret = *(UINT32 *)(mem + byteaddress);
 	} else if((ADDR_MASK == 0xffffffff) && (byteaddress >= 0xffff8000)) {
@@ -2312,6 +2323,10 @@ void write_text_vram(UINT32 offset, UINT8 chr, UINT8 attr)
 void write_byte(UINT32 byteaddress, UINT8 data)
 {
 	check_bp(byteaddress, &wr_break_point, 1);
+	if(byteaddress - vga_win_lo < vga_win_size) {
+		vga_mem_write(byteaddress, data);
+		return;
+	}
 	if(byteaddress >= MAX_MEM) {
 #ifdef SUPPORT_VDD
 		if(vdd_mem) {
@@ -2344,6 +2359,11 @@ void write_byte(UINT32 byteaddress, UINT8 data)
 void write_word(UINT32 byteaddress, UINT16 data)
 {
 	check_bp(byteaddress, &wr_break_point, 2);
+	if(byteaddress - vga_win_lo < vga_win_size) {
+		vga_mem_write(byteaddress, data & 0xff);
+		vga_mem_write(byteaddress + 1, data >> 8);
+		return;
+	}
 	if(byteaddress >= MAX_MEM) {
 #ifdef SUPPORT_VDD
 		if(vdd_mem) {
@@ -2385,6 +2405,12 @@ void write_word(UINT32 byteaddress, UINT16 data)
 void write_dword(UINT32 byteaddress, UINT32 data)
 {
 	check_bp(byteaddress, &wr_break_point, 4);
+	if(byteaddress - vga_win_lo < vga_win_size) {
+		for(int i = 0; i < 4; i++) {
+			vga_mem_write(byteaddress + i, (data >> (i * 8)) & 0xff);
+		}
+		return;
+	}
 	if((byteaddress < MEMORY_END - 3) || ((byteaddress >= DUMMY_TOP) && (byteaddress < MAX_MEM - 3))) {
 		*(UINT32 *)(mem + byteaddress) = data;
 	} else {
@@ -4746,6 +4772,9 @@ int main(int argc, char *argv[], char *envp[])
 #ifndef _WIN32
 	// present a Windows-style environment (drive-letter paths, no host PATH)
 	envp = w32_startup(argc, argv, envp);
+#ifndef _WIN32
+	vga_enabled = w32_graphics_available() != 0;
+#endif
 #endif
 	is_nt_40_or_later = is_greater_windows_version( 4, 0, 0, 0);
 	is_win2k_or_later = is_greater_windows_version( 5, 0, 0, 0);
@@ -8969,6 +8998,12 @@ void msdos_putch_tmp(UINT8 data, unsigned int_num, UINT8 reg_ah)
 	static WORD stored_a;
 	static char tmp[256], out[256];
 	
+	if(vga_graphics_active()) {
+		// the CON driver writes through the BIOS teletype, into the picture
+		pcbios_gfx_teletype(data, 0x07, mem[0x462]);
+		return;
+	}
+	
 	// output to console
 	tmp[p++] = data;
 	
@@ -12034,8 +12069,59 @@ int get_default_char_height()
 }
 #endif
 
+void pcbios_graphics_window(bool show)
+{
+#ifndef _WIN32
+	w32_graphics_show(show ? vga_render : NULL);
+#else
+	(void)show;
+#endif
+}
+
+void pcbios_set_graphics_mode(int mode, bool clear)
+{
+	if(use_vram_thread) {
+		vram_flush();
+	}
+	vga_set_mode(mode, clear);
+	const vga_bios_mode *b = vga_bios_info();
+	mem[0x449] = mode;
+	*(UINT16 *)(mem + 0x44a) = b->cols;
+	*(UINT16 *)(mem + 0x44c) = b->page_size;
+	*(UINT16 *)(mem + 0x44e) = 0;
+	memset(mem + 0x450, 0, 16);
+	mem[0x462] = 0;
+	*(UINT16 *)(mem + 0x463) = 0x3d4;
+	mem[0x465] = (mode == 4) ? 0x2a : (mode == 5) ? 0x2e : (mode == 6) ? 0x1e : 0x29;
+	mem[0x466] = (mode == 6) ? 0x3f : 0x30;
+	mem[0x484] = b->rows - 1;
+	*(UINT16 *)(mem + 0x485) = b->char_height;
+	if(clear) {
+		mem[0x487] &= ~0x80;
+	} else {
+		mem[0x487] |= 0x80;
+	}
+	// nothing at B8000h is mirrored to the console while in graphics
+	text_vram_top_address = text_vram_end_address = 0;
+	pcbios_graphics_window(true);
+}
+
+void pcbios_leave_graphics_mode()
+{
+	if(vga_graphics_active()) {
+		vga_set_text();
+		pcbios_graphics_window(false);
+	}
+}
+
 inline void pcbios_int_10h_00h()
 {
+	int new_mode = CPU_AL & 0x7f;
+	if(vga_enabled && vga_is_graphics_mode(new_mode) && video_card_type != VIDEO_CARD_MDA &&
+	   !(video_card_type == VIDEO_CARD_CGA && new_mode > 6)) {
+		pcbios_set_graphics_mode(new_mode, !(CPU_AL & 0x80));
+		return;
+	}
 	if(video_card_type == VIDEO_CARD_CGA) {
 		if((CPU_AL & 0x7f) != 0x00 &&
 		   (CPU_AL & 0x7f) != 0x01 &&
@@ -12082,6 +12168,7 @@ inline void pcbios_int_10h_00h()
 	default:
 		return;
 	}
+	pcbios_leave_graphics_mode();
 	if(CPU_AL & 0x80) {
 		mem[0x487] |= 0x80;
 	} else {
@@ -12094,6 +12181,125 @@ inline void pcbios_int_10h_00h()
 	}
 	mem[0x449] = CPU_AL & 0x7f;
 	switch_alt_buffer();
+}
+
+// teletype output in graphics modes (INT 10h AH=0Eh, and DOS console output)
+void pcbios_gfx_teletype(UINT8 ch, UINT8 color, int page)
+{
+	const vga_bios_mode *b = vga_bios_info();
+	if(b == NULL) {
+		return;
+	}
+	page &= 7;
+	int col = mem[0x450 + page * 2], row = mem[0x451 + page * 2];
+	switch(ch) {
+	case 0x07:
+		break;
+	case 0x08:
+		if(col > 0) {
+			col--;
+		}
+		break;
+	case 0x0a:
+		row++;
+		break;
+	case 0x0d:
+		col = 0;
+		break;
+	default:
+		vga_draw_char(col, row, ch, color, 0, page);
+		if(++col >= b->cols) {
+			col = 0;
+			row++;
+		}
+		break;
+	}
+	if(row >= b->rows) {
+		vga_scroll(0, 0, b->rows - 1, b->cols - 1, 1, 0, true, page);
+		row = b->rows - 1;
+	}
+	mem[0x450 + page * 2] = col;
+	mem[0x451 + page * 2] = row;
+}
+
+// INT 10h in graphics modes; returns false for functions the text-mode
+// handlers serve as well (mode set, cursor shape, palette, fonts, ...)
+bool pcbios_int_10h_graphics()
+{
+	const vga_bios_mode *b = vga_bios_info();
+	int page = CPU_BH & 7;
+	switch(CPU_AH) {
+	case 0x02: // set cursor position
+		mem[0x450 + page * 2] = CPU_DL;
+		mem[0x451 + page * 2] = CPU_DH;
+		return true;
+	case 0x05: // select display page
+		if(CPU_AL < b->pages) {
+			UINT32 start = CPU_AL * b->page_size;
+			mem[0x462] = CPU_AL;
+			*(UINT16 *)(mem + 0x44e) = (UINT16)start;
+			crtc_regs[0x0c] = (start >> 8) & 0xff;
+			crtc_regs[0x0d] = start & 0xff;
+		}
+		return true;
+	case 0x06: // scroll up
+	case 0x07: // scroll down
+		vga_scroll(CPU_CH, CPU_CL, CPU_DH, CPU_DL, CPU_AL, CPU_BH, CPU_AH == 0x06, mem[0x462]);
+		return true;
+	case 0x08: // read character: not kept in graphics modes
+		CPU_AX = 0;
+		return true;
+	case 0x09: // write character and color
+	case 0x0a: {
+		int col = mem[0x450 + page * 2], row = mem[0x451 + page * 2];
+		for(int i = 0; i < CPU_CX && col + i < b->cols; i++) {
+			vga_draw_char(col + i, row, CPU_AL, CPU_BL, 0, page);
+		}
+		return true;
+	}
+	case 0x0b: // CGA palette
+		if(CPU_BH == 0) {
+			mem[0x466] = (mem[0x466] & 0xe0) | (CPU_BL & 0x1f);
+		} else {
+			mem[0x466] = (mem[0x466] & ~0x20) | ((CPU_BL & 1) ? 0x20 : 0);
+		}
+		if(mem[0x449] <= 6) {
+			vga_cga_color_select(mem[0x466]);
+		} else if(CPU_BH == 0) {
+			vga_attrib_regs[0x11] = CPU_BL & 0x0f;	// border
+		}
+		return true;
+	case 0x0c: // write pixel
+		vga_put_pixel(CPU_CX, CPU_DX, CPU_AL, page);
+		return true;
+	case 0x0d: // read pixel
+		CPU_AL = vga_get_pixel(CPU_CX, CPU_DX, page);
+		return true;
+	case 0x0e: // teletype
+		pcbios_gfx_teletype(CPU_AL, CPU_BL, mem[0x462]);
+		return true;
+	case 0x13: { // write string
+		int ofs = CPU_ES_BASE + CPU_BP;
+		int pg = CPU_BH & 7;
+		UINT8 save_col = mem[0x450 + pg * 2], save_row = mem[0x451 + pg * 2];
+		mem[0x450 + pg * 2] = CPU_DL;
+		mem[0x451 + pg * 2] = CPU_DH;
+		for(int i = 0; i < CPU_CX; i++) {
+			UINT8 ch = mem[ofs++];
+			UINT8 color = CPU_BL;
+			if(CPU_AL & 2) {
+				color = mem[ofs++];
+			}
+			pcbios_gfx_teletype(ch, color, pg);
+		}
+		if(!(CPU_AL & 1)) {
+			mem[0x450 + pg * 2] = save_col;
+			mem[0x451 + pg * 2] = save_row;
+		}
+		return true;
+	}
+	}
+	return false;
 }
 
 inline void pcbios_int_10h_01h()
@@ -12495,9 +12701,9 @@ inline void pcbios_int_10h_10h()
 	case 0x12:
 		for(int i = 0; i < CPU_CX; i++) {
 			if(CPU_BX + i < 256) {
-				vga_dac_regs[(CPU_BX + i) * 3 + 0] = mem[CPU_ES_BASE + CPU_DX + i * 3 + 0];
-				vga_dac_regs[(CPU_BX + i) * 3 + 0] = mem[CPU_ES_BASE + CPU_DX + i * 3 + 1];
-				vga_dac_regs[(CPU_BX + i) * 3 + 0] = mem[CPU_ES_BASE + CPU_DX + i * 3 + 2];
+				vga_dac_regs[((CPU_BX + i) & 0xff) * 3 + 0] = mem[CPU_ES_BASE + CPU_DX + i * 3 + 0];
+				vga_dac_regs[((CPU_BX + i) & 0xff) * 3 + 1] = mem[CPU_ES_BASE + CPU_DX + i * 3 + 1];
+				vga_dac_regs[((CPU_BX + i) & 0xff) * 3 + 2] = mem[CPU_ES_BASE + CPU_DX + i * 3 + 2];
 			}
 		}
 		break;
@@ -12511,9 +12717,9 @@ inline void pcbios_int_10h_10h()
 	case 0x17:
 		for(int i = 0; i < CPU_CX; i++) {
 			if(CPU_BX + i < 256) {
-				mem[CPU_ES_BASE + CPU_DX + i * 3 + 0] = vga_dac_regs[(CPU_BX + i) * 3 + 0];
-				mem[CPU_ES_BASE + CPU_DX + i * 3 + 0] = vga_dac_regs[(CPU_BX + i) * 3 + 0];
-				mem[CPU_ES_BASE + CPU_DX + i * 3 + 0] = vga_dac_regs[(CPU_BX + i) * 3 + 0];
+				mem[CPU_ES_BASE + CPU_DX + i * 3 + 0] = vga_dac_regs[((CPU_BX + i) & 0xff) * 3 + 0];
+				mem[CPU_ES_BASE + CPU_DX + i * 3 + 1] = vga_dac_regs[((CPU_BX + i) & 0xff) * 3 + 1];
+				mem[CPU_ES_BASE + CPU_DX + i * 3 + 2] = vga_dac_regs[((CPU_BX + i) & 0xff) * 3 + 2];
 			}
 		}
 		break;
@@ -12522,6 +12728,31 @@ inline void pcbios_int_10h_10h()
 		break;
 	case 0x19:
 		CPU_BL = vga_pixel_mask;
+		break;
+	case 0x13:
+		// select color paging mode / page
+		if(CPU_BL == 0x00) {
+			vga_attrib_regs[0x10] = (vga_attrib_regs[0x10] & 0x7f) | ((CPU_BH & 1) << 7);
+		} else if(CPU_BL == 0x01) {
+			if(vga_attrib_regs[0x10] & 0x80) {
+				vga_attrib_regs[0x14] = CPU_BH & 0x0f;		// 16 pages of 16
+			} else {
+				vga_attrib_regs[0x14] = (CPU_BH & 0x03) << 2;	// 4 pages of 64
+			}
+		}
+		break;
+	case 0x1a:
+		// get color page state
+		CPU_BL = vga_attrib_regs[0x10] >> 7;
+		CPU_BH = (vga_attrib_regs[0x10] & 0x80) ? (vga_attrib_regs[0x14] & 0x0f) : ((vga_attrib_regs[0x14] >> 2) & 0x03);
+		break;
+	case 0x1b:
+		// gray-scale summing: 30% red, 59% green, 11% blue
+		for(int i = 0; i < CPU_CX; i++) {
+			UINT8 *dac = vga_dac_regs + ((CPU_BX + i) & 0xff) * 3;
+			UINT8 gray = (UINT8)((dac[0] * 77 + dac[1] * 151 + dac[2] * 28 + 0x80) >> 8);
+			dac[0] = dac[1] = dac[2] = gray;
+		}
 		break;
 	default:
 		unimplemented_10h("int %02Xh (AX=%04X BX=%04X CX=%04X DX=%04X SI=%04X DI=%04X DS=%04X ES=%04X)\n", 0x10, CPU_AX, CPU_BX, CPU_CX, CPU_DX, CPU_SI, CPU_DI, CPU_DS, CPU_ES);
@@ -12827,8 +13058,17 @@ inline void pcbios_int_10h_1bh()
 	}
 	int offs = CPU_ES_BASE + CPU_DI;
 	memset(mem + offs, 0, 64);
-	memcpy(mem + offs + 4, mem + 0x449, 0x19);
-	mem[offs + 0x22] = mem[0x484];
+	// static functionality table (lists the supported modes)
+	*(UINT16 *)(mem + offs + 0) = VGA_STATIC_FUNC_TOP & 0xffff;
+	*(UINT16 *)(mem + offs + 2) = 0xf000;
+	memcpy(mem + offs + 4, mem + 0x449, 0x1e);
+	memcpy(mem + offs + 0x22, mem + 0x484, 3);
+	int mode = mem[0x449];
+	mem[offs + 0x25] = (video_card_type == VIDEO_CARD_VGA) ? 0x08 : 0x00;	// display combination
+	*(UINT16 *)(mem + offs + 0x27) = (mode == 0x13) ? 256 : (mode == 4 || mode == 5) ? 4 : (mode == 6 || mode == 0x0f || mode == 0x11 || mode == 7) ? 2 : 16;
+	mem[offs + 0x29] = vga_graphics_active() ? vga_bios_info()->pages : vram_pages;
+	mem[offs + 0x2a] = (mode == 0x11 || mode == 0x12) ? 3 : (mode == 0x0f || mode == 0x10) ? 1 : (mode >= 4 && mode != 7) ? 0 : 2;
+	mem[offs + 0x31] = 3;	// 256 KB of video memory
 	CPU_AL = 0x1b;
 }
 
@@ -18636,7 +18876,7 @@ inline void msdos_int_21h_47h(int lfn)
 {
 	char path[MAX_PATH];
 	
-	if(CPU_DL < 26 && my_getdcwd(CPU_DL, path, MAX_PATH) != NULL) {
+	if(CPU_DL <= 26 && my_getdcwd(CPU_DL, path, MAX_PATH) != NULL) {	// DL: 0 = default, 1-26 = A:-Z:
 		if(!lfn) {
 			my_strcpy_s(path, sizeof(path), msdos_short_path(path));
 		} else {
@@ -24834,6 +25074,9 @@ void msdos_syscall(unsigned num)
 		break;
 	case 0x10:
 		// PC BIOS - Video
+		if(vga_graphics_active() && pcbios_int_10h_graphics()) {
+			break;
+		}
 		if(!restore_console_size) {
 			change_console_size(scr_width, scr_height);
 		}
@@ -25963,11 +26206,10 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 	
 	// init memory
 	if(video_card_type != VIDEO_CARD_MDA) {
-		#ifdef SUPPORT_GRAPHIC_SCREEN
-			MEMORY_END = VGA_VRAM_TOP;
-		#else
-			MEMORY_END = TEXT_VRAM_TOP;
-		#endif
+		// with graphics modes, A0000h-AFFFFh is video memory as on a PC (640 KB
+		// of conventional memory); without them, memory reaches up to the text
+		// video memory at B8000h
+		MEMORY_END = vga_enabled ? 0xa0000 : TEXT_VRAM_TOP;
 	} else {
 		MEMORY_END = MDA_VRAM_TOP;
 	}
@@ -26118,8 +26360,30 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 	if(video_card_type >= VIDEO_CARD_EGA) {
 		*(UINT8  *)(mem + 0x488) = 0xf9; // EGA/VGA
 	}
-	*(UINT8  *)(mem + 0x489) = 0x10; // 400 line mode
+	if(video_card_type == VIDEO_CARD_VGA) {
+		*(UINT8  *)(mem + 0x489) = 0x11; // 400 line mode, VGA active
+	} else {
+		*(UINT8  *)(mem + 0x489) = 0x10; // 400 line mode
+	}
 	*(UINT8  *)(mem + 0x496) = 0x10; // enhanced keyboard installed
+	// VGA static functionality table for INT 10h AH=1Bh
+	{
+		static const UINT8 func[16] = {
+			0xff, 0xe0, 0x0f,		// modes 00h-07h, 0Dh-0Fh, 10h-13h
+			0x00, 0x00, 0x00, 0x00,
+			0x07,				// 200, 350 and 400 scan lines
+			0x02, 0x08,			// character blocks: 2 active of 8
+			0xe7, 0x0c,			// misc. function flags
+			0x00, 0x00, 0x00, 0x00,
+		};
+		memcpy(mem + VGA_STATIC_FUNC_TOP, func, sizeof(func));
+		if(!vga_enabled) {
+			// text modes only
+			mem[VGA_STATIC_FUNC_TOP + 0] = 0x8f;	// 00h-03h, 07h
+			mem[VGA_STATIC_FUNC_TOP + 1] = 0x00;
+			mem[VGA_STATIC_FUNC_TOP + 2] = 0x00;
+		}
+	}
 	// put ROM configuration table for INT 15h, AH=C0h (Get Configuration) in reserved area
 	*(UINT16 *)(mem + 0x4ac + 0) = 0x0a; // number of bytes following
 	*(UINT8  *)(mem + 0x4ac + 2) = 0xfc; // model: PC/AT
@@ -27141,6 +27405,7 @@ void hardware_init()
 	cmos_init();
 	kbd_init();
 	beep_init();
+	vga_init();
 }
 
 void hardware_finish()
@@ -29566,12 +29831,12 @@ void vga_write_seq_addr(UINT8 data)
 
 void vga_write_seq_data(UINT8 data)
 {
-	vga_seq_regs[(vga_seq_addr++) & 7] = data;
+	vga_seq_regs[vga_seq_addr & 7] = data;
 }
 
 UINT8 vga_read_seq_data()
 {
-	return vga_seq_regs[(vga_seq_addr++) & 7];
+	return vga_seq_regs[vga_seq_addr & 7];
 }
 
 void vga_write_pixel_mask(UINT8 data)
@@ -29612,12 +29877,15 @@ void vga_write_gfx_addr(UINT8 data)
 
 void vga_write_gfx_data(UINT8 data)
 {
-	vga_gfx_regs[(vga_gfx_addr++) & 15] = data;
+	vga_gfx_regs[vga_gfx_addr & 15] = data;
+	if((vga_gfx_addr & 15) == 6) {
+		vga_regs_changed();	// memory map select
+	}
 }
 
 UINT8 vga_read_gfx_data()
 {
-	return vga_gfx_regs[(vga_gfx_addr++) & 15];
+	return vga_gfx_regs[vga_gfx_addr & 15];
 }
 
 void vga_write_ctrl(UINT8 data)
@@ -29665,17 +29933,9 @@ UINT8 mda_read_status()
 
 UINT8 vga_read_status()
 {
-	// 60Hz
-	static int hblank = 0;
-	UINT32 time = timeGetTime() % (17 + 17 + 16); // 1000/60=16.67
-	
-	while(time >= 17) {
-		time -= 17;
-	}
-	hblank = (hblank + 1) & 7;
-	
+	// reading it resets the attribute controller's index/data flip-flop
 	vga_attrib_mode = 0;
-	return((time < 4 ? 0x09 : 0) | (hblank < 6 ? 0 : 0x01));
+	return vga_input_status1(pit_now());
 }
 
 // I/O bus
@@ -29783,13 +30043,19 @@ UINT8 read_io_byte(UINT32 addr)
 	case 0x3ba:
 		val = mda_read_status();
 		break;
-	case 0x3c0: case 0x3c1:
+	case 0x3c0:
+		val = vga_attrib_addr;
+		break;
+	case 0x3c1:
 		val = vga_read_attrib();
 		break;
 	case 0x3c2:
 		val = vga_read_status0();
 		break;
 	case 0x3c4:
+		val = vga_seq_addr;
+		break;
+	case 0x3c5:
 		val = vga_read_seq_data();
 		break;
 	case 0x3c6:
@@ -29804,8 +30070,14 @@ UINT8 read_io_byte(UINT32 addr)
 	case 0x3cc:
 		val = vga_read_ctrl();
 		break;
+	case 0x3ce:
+		val = vga_gfx_addr;
+		break;
 	case 0x3cf:
-		val = vga_read_seq_data();
+		val = vga_read_gfx_data();
+		break;
+	case 0x3d9:
+		val = mem[0x466];
 		break;
 	case 0x3da:
 		val = vga_read_status();
@@ -30012,6 +30284,13 @@ void write_io_byte(UINT32 addr, UINT8 val)
 		break;
 	case 0x3cf:
 		vga_write_gfx_data(val);
+		break;
+	case 0x3d9:
+		// CGA color select
+		mem[0x466] = val;
+		if(vga_graphics_active() && mem[0x449] <= 6) {
+			vga_cga_color_select(val);
+		}
 		break;
 	case 0x3e8: case 0x3e9: case 0x3ea: case 0x3eb: case 0x3ec: case 0x3ed: case 0x3ee: case 0x3ef:
 		sio_write(2, addr, val);

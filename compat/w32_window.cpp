@@ -12,6 +12,10 @@
 	PC scan codes, so programs that hook INT 9 or react to a lone Alt
 	(QBasic, editors, games) behave as on real hardware.
 
+	The same window shows the VGA graphics modes (vga.cpp): it opens when a
+	program sets a graphics mode and closes when it goes back to text,
+	unless MSDOS_WINDOW keeps it open for text as well.
+
 	Built only when SDL2 is available (HAVE_SDL2).
 */
 
@@ -19,7 +23,7 @@
 
 #include "w32_internal.h"
 #include "w32_console_internal.h"
-#include "vga_font.h"
+#include "../vga_font.h"
 #include <SDL.h>
 #include <thread>
 #include <atomic>
@@ -172,15 +176,23 @@ static void draw(uint32_t *px, int pitch_px, const con_snapshot &s, bool blink_o
 	(void)W;
 }
 
-static void window_thread(int cols, int rows)
+static std::atomic<w32_frame_fn> frame_src{nullptr};
+static std::thread *win_thread = NULL;	/* never destroyed: exit() must not terminate */
+static bool win_running = false;
+static bool win_text = false;	/* MSDOS_WINDOW: text is shown when no graphics */
+
+/* text: also show the console when no graphics mode is active (MSDOS_WINDOW),
+   otherwise the window exists for a graphics mode only */
+static void window_thread(bool text)
 {
 	if(SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
-		fprintf(stderr, "msdos: MSDOS_WINDOW: %s, using the terminal\n", SDL_GetError());
-		w32con_window_failed();
+		fprintf(stderr, "msdos: window: %s%s\n", SDL_GetError(), text ? ", using the terminal" : "");
+		if(text) w32con_window_failed();
+		window_quit = true;
 		return;
 	}
-	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
-	/* a 640x400 text screen is shown at 4:3, like on a VGA monitor */
+	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, text ? "linear" : "nearest");
+	/* a VGA screen is shown at 4:3, like on a VGA monitor */
 	int win_w = 1280, win_h = 960;
 	SDL_Rect usable;
 	if(SDL_GetDisplayUsableBounds(0, &usable) == 0) {
@@ -190,24 +202,49 @@ static void window_thread(int cols, int rows)
 	SDL_Renderer *ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_PRESENTVSYNC) : NULL;
 	if(win && !ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
 	if(!win || !ren) {
-		fprintf(stderr, "msdos: MSDOS_WINDOW: %s, using the terminal\n", SDL_GetError());
+		fprintf(stderr, "msdos: window: %s%s\n", SDL_GetError(), text ? ", using the terminal" : "");
 		if(win) SDL_DestroyWindow(win);
 		SDL_QuitSubSystem(SDL_INIT_VIDEO);
-		w32con_window_failed();
+		if(text) w32con_window_failed();
+		window_quit = true;
 		return;
 	}
 	window_ok = true;
 	SDL_Texture *tex = NULL;
 	int tex_w = 0, tex_h = 0;
+	bool tex_graphics = false;
 	std::vector<uint32_t> pixels;
+	std::vector<uint8_t> indexed(1024 * 768);
+	uint32_t palette[256];
 	con_snapshot snap, last;
 	bool last_blink = false, last_cursor = false, have_last = false;
 	std::string last_title;
 	const char *dump = getenv("MSDOS_WINDOW_DUMP");	/* testing: save each new frame */
 
+	auto set_texture = [&](int w, int h, bool graphics) {
+		if(w == tex_w && h == tex_h && graphics == tex_graphics && tex) return;
+		if(tex) SDL_DestroyTexture(tex);
+		tex_w = w;
+		tex_h = h;
+		tex_graphics = graphics;
+		tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h);
+		pixels.assign((size_t)tex_w * tex_h, 0xFF000000);
+	};
+	auto present = [&]() {
+		SDL_UpdateTexture(tex, NULL, pixels.data(), tex_w * 4);
+		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+		SDL_RenderClear(ren);
+		SDL_RenderCopy(ren, tex, NULL, NULL);
+		SDL_RenderPresent(ren);
+		if(dump) {
+			SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), tex_w, tex_h, 32, tex_w * 4, SDL_PIXELFORMAT_ARGB8888);
+			if(s) { SDL_SaveBMP(s, dump); SDL_FreeSurface(s); }
+		}
+	};
+
 	while(!window_quit) {
 		SDL_Event ev;
-		if(SDL_WaitEventTimeout(&ev, 16)) {
+		if(SDL_WaitEventTimeout(&ev, 14)) {
 			do {
 				switch(ev.type) {
 				case SDL_QUIT:
@@ -233,6 +270,22 @@ static void window_thread(int cols, int rows)
 				}
 			} while(SDL_PollEvent(&ev));
 		}
+		w32_frame_fn fn = frame_src.load();
+		int gw = 0, gh = 0;
+		if(fn && fn(indexed.data(), 1024, 768, &gw, &gh, palette) && gw > 0 && gh > 0) {
+			/* graphics: every frame, the program may change the palette only */
+			if(!tex_graphics || gw != tex_w || gh != tex_h) {
+				set_texture(gw, gh, true);
+				SDL_RenderSetLogicalSize(ren, 4 * 160, 3 * 160);
+			}
+			const uint8_t *src = indexed.data();
+			for(size_t i = 0, n = (size_t)gw * gh; i < n; i++) pixels[i] = palette[src[i]];
+			present();
+			have_last = false;
+			continue;
+		}
+		if(!text) continue;	/* between modes: keep the last picture */
+
 		uint32_t t = SDL_GetTicks();
 		bool blink = (t / 267) % 2 == 0;	/* ~1.9 Hz, like VGA attribute blink */
 		bool cursor = (t / 133) % 2 == 0;	/* cursor blinks twice as fast */
@@ -246,27 +299,15 @@ static void window_thread(int cols, int rows)
 			snap.cursor_size != last.cursor_size || snap.blink_enabled != last.blink_enabled ||
 			blink != last_blink || cursor != last_cursor;
 		if(!changed) continue;
-		if(snap.w * 9 != tex_w || snap.h * 16 != tex_h) {
-			if(tex) SDL_DestroyTexture(tex);
-			tex_w = snap.w * 9;
-			tex_h = snap.h * 16;
-			tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h);
-			pixels.assign((size_t)tex_w * tex_h, 0xFF000000);
+		if(tex_graphics || snap.w * 9 != tex_w || snap.h * 16 != tex_h) {
+			set_texture(snap.w * 9, snap.h * 16, false);
 			/* 4:3 for 25 (and 50) line modes, square cells otherwise */
 			int lw = 4 * 120, lh = 3 * 120;
 			if(snap.h != 25 && snap.h != 50 && snap.h != 43) { lw = tex_w; lh = tex_h; }
 			SDL_RenderSetLogicalSize(ren, lw, lh);
 		}
 		draw(pixels.data(), tex_w, snap, blink, cursor);
-		SDL_UpdateTexture(tex, NULL, pixels.data(), tex_w * 4);
-		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-		SDL_RenderClear(ren);
-		SDL_RenderCopy(ren, tex, NULL, NULL);
-		SDL_RenderPresent(ren);
-		if(dump) {
-			SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), tex_w, tex_h, 32, tex_w * 4, SDL_PIXELFORMAT_ARGB8888);
-			if(s) { SDL_SaveBMP(s, dump); SDL_FreeSurface(s); }
-		}
+		present();
 		last = snap;
 		last_blink = blink;
 		last_cursor = cursor;
@@ -278,13 +319,35 @@ static void window_thread(int cols, int rows)
 	SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
+static bool start(bool text)
+{
+	if(win_running) return window_ok;
+	window_ok = false;
+	window_quit = false;
+	win_text = text;
+	win_thread = new std::thread(window_thread, text);
+	win_running = true;
+	/* wait until the window is up (or failed) so output is not lost */
+	for(int i = 0; i < 500 && !window_ok && !window_quit; i++) SDL_Delay(10);
+	return window_ok;
+}
+
+static void stop(void)
+{
+	if(!win_running) return;
+	window_quit = true;
+	if(win_thread && win_thread->joinable()) win_thread->join();
+	delete win_thread;
+	win_thread = NULL;
+	win_running = false;
+	window_ok = false;
+}
+
 bool w32_window_start(int cols, int rows)
 {
-	window_ok = false;
-	std::thread(window_thread, cols, rows).detach();
-	/* wait until the window is up (or failed) so output is not lost */
-	for(int i = 0; i < 500 && !window_ok && w32con_window_pending(); i++) SDL_Delay(10);
-	return window_ok;
+	(void)cols;
+	(void)rows;
+	return start(true);
 }
 
 void w32_window_stop(void)
@@ -292,8 +355,18 @@ void w32_window_stop(void)
 	if(!window_ok) return;
 	/* let the last frame show */
 	SDL_Delay(50);
-	window_quit = true;
-	SDL_Delay(30);
+	stop();
+}
+
+void w32_window_graphics(w32_frame_fn fn)
+{
+	frame_src = fn;
+	if(win_running && win_text) return;	/* the text window shows graphics too */
+	if(fn) {
+		start(false);
+	} else {
+		stop();
+	}
 }
 
 #endif /* HAVE_SDL2 */

@@ -642,6 +642,8 @@ void beep_update();
 #define VIDEO_CARD_VGA	3
 
 UINT8 video_card_type = VIDEO_CARD_VGA;
+bool vga_enabled = false;	// graphics modes are shown (a window can be opened)
+void pcbios_gfx_teletype(UINT8 ch, UINT8 color, int page);
 
 UINT8 crtc_addr = 0;
 UINT8 crtc_regs[32] = {0};
@@ -842,6 +844,7 @@ UINT32 UMB_TOP = EMS_TOP; // EMS is disabled
 // fffa0h-fffefh can be used for dummy routines
 #define DUMMY_SIZE	0x40
 #define DUMMY_TOP	(0xffff0 - DUMMY_SIZE)
+#define VGA_STATIC_FUNC_TOP	(DUMMY_TOP - 0x30)	// 16 bytes, F000:FF80h
 //#define EMB_TOP	0x10fff0
 #define EMB_TOP		0x110000 // align to 4KB
 #define EMB_END		MAX_MEM

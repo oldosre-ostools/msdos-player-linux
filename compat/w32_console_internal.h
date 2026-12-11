@@ -28,5 +28,6 @@ bool w32con_window_pending(void);
 /* window side */
 bool w32_window_start(int cols, int rows);
 void w32_window_stop(void);
+void w32_window_graphics(w32_frame_fn fn);
 
 #endif

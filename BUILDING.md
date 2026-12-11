@@ -49,7 +49,7 @@ Each emulated CPU is its own executable, `msdos_<cpu>`:
 | `MSDOS_CPUS`      | 5 CPUs  | CPU variants, `;`-separated, or `all`          |
 | `MSDOS_IA32`      | `ON`    | build `msdos_ia32`                             |
 | `MSDOS_NTVDM`     | Win32   | build `ntvdm.exe`                              |
-| `MSDOS_WINDOW`    | `AUTO`  | POSIX: SDL2 text-mode window (`AUTO/ON/OFF`)   |
+| `MSDOS_WINDOW`    | `AUTO`  | POSIX: SDL2 window for text and graphics modes (`AUTO/ON/OFF`) |
 | `MSDOS_DEBUGGER`  | `OFF`   | built-in debugger (`USE_DEBUGGER`)             |
 | `MSDOS_DEBUG_LOG` | `OFF`   | debug log (`ENABLE_DEBUG_LOG`)                 |
 
@@ -72,8 +72,8 @@ Each emulated CPU is its own executable, `msdos_<cpu>`:
   picked up. A build directory configured with the wrong compiler has to be
   deleted first. Both GCC and clang (with lld and llvm-windres) are supported.
 * **POSIX**: the Win32 functions the emulator uses come from `compat/`;
-  see `README.posix.md`. SDL2 (found with `pkg-config`) adds the optional
-  text-mode window. A 32-bit build works on 32-bit hosts as is.
+  see `README.posix.md`. SDL2 (found with `pkg-config`) adds the window
+  for graphics modes and the optional text-mode window. A 32-bit build works on 32-bit hosts as is.
 
 The old Visual C++ 6 projects (used for Windows 9x-compatible release
 builds) are gone: no current CMake generator targets VC6.

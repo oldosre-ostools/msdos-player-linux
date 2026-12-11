@@ -1919,6 +1919,12 @@ extern "C" {
 char **w32_startup(int argc, char **argv, char **envp);
 /* the console renderer blinks attribute bit 7 while (*p & mask) */
 void w32_console_set_blink_source(const unsigned char *p, unsigned char mask);
+/* graphics window for VGA graphics modes (SDL2): the frame source renders
+   8-bit pixels and a 256-entry ARGB palette, returning 0 when there is no
+   graphics frame. Passing NULL returns to the text display. */
+typedef int (*w32_frame_fn)(uint8_t *pixels, int max_w, int max_h, int *w, int *h, uint32_t *palette);
+int w32_graphics_available(void);
+void w32_graphics_show(w32_frame_fn fn);
 FILE *w32_fopen(const char *name, const char *mode);
 int w32_remove(const char *name);
 int w32_rename(const char *from, const char *to);

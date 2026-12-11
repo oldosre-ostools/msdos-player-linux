@@ -213,7 +213,7 @@ endif()
 # ---------------------------------------------------------------------------
 
 function(msdos_add_executable name)
-	add_executable(${name} ${ARGN})
+	add_executable(${name} ${ARGN} ${CMAKE_SOURCE_DIR}/vga.cpp)
 	target_link_libraries(${name} PRIVATE msdos_options msdos_platform)
 	if(MSDOS_WIN32)
 		target_sources(${name} PRIVATE ${MSDOS_PRINT_SOURCES} ${MSDOS_MANIFEST})

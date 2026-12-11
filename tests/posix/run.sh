@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -72,6 +72,25 @@ else
 	echo "FAIL IRQ 0 at 1 kHz: got '$n', expected about 989"
 	fails=$((fails + 1))
 fi
+
+# graphics modes, drawn offscreen (needs a build with SDL2)
+gfx() {	# NAME PROGRAM SIZE PIXEL...
+	name=$1; prog=$2; shift 2
+	rm -f "$work/frame.bmp"
+	SDL_VIDEODRIVER=offscreen MSDOS_WINDOW_DUMP="$work/frame.bmp" python3 "$here/ptyrun.py" --timeout 8 "$bin" "$prog" >/dev/null 2>&1
+	if [ ! -f "$work/frame.bmp" ]; then
+		echo "skip $name (no graphics window: built without SDL2?)"
+	elif python3 "$here/gfxcheck.py" "$work/frame.bmp" "$@"; then
+		echo "ok   $name"
+	else
+		echo "FAIL $name"
+		fails=$((fails + 1))
+	fi
+}
+gfx "mode 13h: chain-4 memory, DAC writes" M13.COM 320x200 100,100=pal:150 100,198=828282 300,150=pal:44
+gfx "mode 12h: write modes, set/reset, bit mask, BIOS pixels" M12.COM 640x480 \
+	20,350=000000 60,350=0000AA 260,350=AA5500 80,200=FFFFFF 400,400=FFFF55 620,350=FFFFFF
+gfx "Mode X: unchained planes, page flip" MODEX.COM 320x240 0,0=pal:64 5,100=pal:64 315,100=pal:95 160,239=pal:80
 
 if [ $fails -ne 0 ]; then
 	echo "$fails check(s) failed"

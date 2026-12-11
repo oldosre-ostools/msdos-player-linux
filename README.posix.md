@@ -60,6 +60,37 @@ another text size. The window is never opened unless you ask for it; without
 a graphical session (no `DISPLAY`/`WAYLAND_DISPLAY`) the terminal is used.
 The keyboard map assumes a US layout for the characters typed.
 
+## Graphics modes
+
+When a program sets a CGA, EGA or VGA graphics mode (INT 10h modes 04h-06h,
+0Dh-13h), a window opens and shows it; when the program goes back to a text
+mode, the window closes and the terminal carries on. With `MSDOS_WINDOW`
+the text window shows the graphics modes itself.
+
+The VGA is emulated the way the hardware works rather than per BIOS mode:
+
+* video memory is four 64 KB planes behind the graphics controller: latches,
+  write modes 0-3 with set/reset, rotate, logical operations and the bit
+  mask, read modes 0 and 1 (colour compare), chain-4 and odd/even
+  addressing, and the memory map select;
+* each frame is built from the CRTC (start address, offset, byte/word/
+  doubleword addressing, line compare, double scan), the attribute
+  controller (palette, colour select, colour plane enable, panning) and the
+  DAC, so register-tweaked modes such as Mode X, page flipping, split
+  screens and palette effects come out as on a VGA;
+* port 3DAh reports display enable and vertical retrace from the CRTC
+  timing (70 Hz, or 60 Hz for 480-line modes);
+* the BIOS writes text into graphics modes (teletype, write character,
+  write string, with the 8x8, 8x14 or 8x16 ROM font) and DOS console output
+  goes there too, as through a real CON driver; pixels, scrolling, CGA
+  palettes, display pages and the DAC functions work through INT 10h.
+
+Graphics modes need a graphical session (`DISPLAY`/`WAYLAND_DISPLAY`, or
+`SDL_VIDEODRIVER`) and a build with SDL2. With them, conventional memory
+ends at A0000h (640 KB) as on a PC, because A0000h-AFFFFh is video memory.
+Without them, or with `MSDOS_GRAPHICS=0`, graphics mode sets are ignored
+and conventional memory reaches up to B8000h (736 KB) as before.
+
 ## Drives
 
 Drive letters come from your Wine prefix, so DOS programs see the same file
@@ -103,12 +134,16 @@ When stdout is redirected (`msdos prog.exe > out.txt`, or a pipe), DOS
 * Serial ports (`SUPPORT_UART`), printers (np21 printer emulation), VDDs.
 * Embedding a program into the executable (`-c`).
 * Mouse input in the terminal.
-* Graphics modes and sound: planned for the SDL window, using DOSBox's
-  VGA and Sound Blaster code.
+* Sound Blaster (planned next), and the PC speaker on POSIX.
+* SVGA/VESA modes; graphics in the terminal itself.
+* Mouse input in the graphics window.
 
 ## Tests
 
 `tests/posix/run.sh` assembles small DOS programs (needs `nasm`) and runs
 them in a pseudo-terminal through a VT emulator (`pip install pyte`) to
-check glyphs, colours, blinking, files, scrolling and keyboard input.
+check glyphs, colours, blinking, files, scrolling and keyboard input, the
+keyboard controller and timer interrupts, and graphics modes, whose frames
+are drawn offscreen (`SDL_VIDEODRIVER=offscreen`, `MSDOS_WINDOW_DUMP`) and
+checked pixel by pixel with `tests/posix/gfxcheck.py`.
 `tests/posix/cmp_alias.cpp` checks the 8.3 aliases against Wine's source.

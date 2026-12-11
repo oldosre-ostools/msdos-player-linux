@@ -228,6 +228,34 @@ static bool open_window(void)
 #endif
 }
 
+static bool have_display(void)
+{
+	const char *dpy = getenv("DISPLAY"), *wl = getenv("WAYLAND_DISPLAY"), *drv = getenv("SDL_VIDEODRIVER");
+	return (dpy && *dpy) || (wl && *wl) || (drv && *drv);
+}
+
+int w32_graphics_available(void)
+{
+#ifdef HAVE_SDL2
+	/* MSDOS_GRAPHICS=0 keeps the old memory layout (conventional memory up
+	   to B8000h) and ignores graphics mode sets */
+	const char *g = getenv("MSDOS_GRAPHICS");
+	if(g && strcmp(g, "0") == 0) return 0;
+	return have_display() ? 1 : 0;
+#else
+	return 0;
+#endif
+}
+
+void w32_graphics_show(w32_frame_fn fn)
+{
+#ifdef HAVE_SDL2
+	w32_window_graphics(fn);
+#else
+	(void)fn;
+#endif
+}
+
 void w32con_window_failed(void) { window_state = 2; }
 bool w32con_window_pending(void) { return window_state == 1; }
 
@@ -354,12 +382,18 @@ static void ensure_active(void)
 
 void w32_console_shutdown(void)
 {
+#ifdef HAVE_SDL2
+	/* before taking con_lock: stopping joins the window thread, which takes
+	   it for each text frame */
+	if(window_mode) {
+		w32_window_stop();
+	} else {
+		w32_window_graphics(NULL);	/* a window opened for a graphics mode */
+	}
+#endif
 	std::lock_guard<std::recursive_mutex> g(con_lock);
 	if(!active) return;
 	if(window_mode) {
-#ifdef HAVE_SDL2
-		w32_window_stop();
-#endif
 		active = false;
 		shut_down_once = true;
 		return;
