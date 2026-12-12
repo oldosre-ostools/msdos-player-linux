@@ -263,7 +263,7 @@ endif()
 
 # Sound Blaster 16, OPL3 (Nuked OPL3, LGPL-2.1+) and PC speaker mixing:
 # independent of the CPU core, so built once
-add_library(msdos_sound STATIC sound.cpp nuked_opl3/opl3.c)
+add_library(msdos_sound STATIC sound.cpp nuked_opl3/opl3.c dbopl/dbopl.cpp)
 target_link_libraries(msdos_sound PUBLIC msdos_platform)
 if(MSDOS_WIN32 AND MSDOS_SDL2_TARGET)
 	target_compile_definitions(msdos_sound PRIVATE MSDOS_SDL_AUDIO)	# else waveOut

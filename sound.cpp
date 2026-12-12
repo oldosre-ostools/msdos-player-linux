@@ -14,6 +14,7 @@
 #include "sound.h"
 extern "C" {
 #include "nuked_opl3/opl3.h"
+#include "dbopl/dbopl_api.h"
 }
 
 #if !defined(_WIN32) || defined(MSDOS_SDL_AUDIO)
@@ -24,6 +25,7 @@ void w32_audio_close();
 #endif
 
 #define RATE		44100
+#define DBOPL_GAIN	1.0	// DBOPL's level, relative to Nuked OPL3
 #define PIT_HZ		1193182ULL
 
 static bool enabled = false;
@@ -282,7 +284,11 @@ static double spk_sample(sound_time t0, sound_time t1)
 // OPL3
 // ---------------------------------------------------------------------------
 
+// two emulators: Nuked OPL3 (accurate, the default; also what DOSBox Staging
+// uses now) or DOSBox's DBOPL (MSDOS_OPL=dosbox: lighter, the sound of
+// DOSBox 0.74)
 static opl3_chip opl;
+static bool opl_dbopl = false;
 static bool opl_used = false;
 static uint16_t opl_addr[2];
 static uint8_t opl_t1, opl_t2, opl_ctrl, opl_status;
@@ -326,7 +332,11 @@ static void opl_write(int bank, uint8_t val, sound_time now)
 	if(!opl_used) {
 		opl_used = true;
 	}
-	OPL3_WriteReg(&opl, reg, val);
+	if(opl_dbopl) {
+		dbopl_write(reg, val);
+	} else {
+		OPL3_WriteReg(&opl, reg, val);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -647,6 +657,10 @@ static void render(int frames, sound_time t0)
 	double g_voice[2] = { gain(vol5(sb.mix[0x32])), gain(vol5(sb.mix[0x33])) };
 	double g_fm[2] = { gain(vol5(sb.mix[0x34])), gain(vol5(sb.mix[0x35])) };
 	double step = (double)sb.rate / RATE;
+	static int fm_block[4096 * 2];
+	if(opl_used && opl_dbopl) {
+		dbopl_generate(fm_block, frames);
+	}
 	for(int i = 0; i < frames; i++) {
 		double out[2] = { 0, 0 };
 		// Sound Blaster DMA
@@ -679,9 +693,13 @@ static void render(int frames, sound_time t0)
 		}
 		// FM
 		if(opl_used) {
-			int16_t fm[2];
-			OPL3_GenerateResampled(&opl, fm);
-			for(int c = 0; c < 2; c++) out[c] += fm[c] * g_fm[c];
+			if(opl_dbopl) {
+				for(int c = 0; c < 2; c++) out[c] += fm_block[i * 2 + c] * DBOPL_GAIN * g_fm[c];
+			} else {
+				int16_t fm[2];
+				OPL3_GenerateResampled(&opl, fm);
+				for(int c = 0; c < 2; c++) out[c] += fm[c] * g_fm[c];
+			}
 		}
 		// PC speaker (not affected by the Sound Blaster mixer)
 		double spk = 0;
@@ -882,7 +900,13 @@ bool sound_init(const sound_hooks *h, sound_time now)
 		parse_blaster(b);
 	}
 	snprintf(blaster_env, sizeof(blaster_env), "A%x I%d D%d H%d P330 T6", sb_base, sb_irq == 9 ? 2 : sb_irq, sb_dma8, sb_dma16);
-	OPL3_Reset(&opl, RATE);
+	const char *o = getenv("MSDOS_OPL");
+	opl_dbopl = o && (strcmp(o, "dosbox") == 0 || strcmp(o, "dbopl") == 0);
+	if(opl_dbopl) {
+		dbopl_init(RATE);
+	} else {
+		OPL3_Reset(&opl, RATE);
+	}
 	sb_mixer_reset();
 	sb_reset();
 	sb.out_r = sb.out_w = 0;	// no AAh until a reset

@@ -106,8 +106,10 @@ SDL2):
   controller feeds the card from memory as the 8237 does, auto-init
   included, and interrupts arrive when the block is played, not earlier.
 * **OPL3** (AdLib compatible) at 388h-38Bh and on the card: Nuked OPL3, a
-  cycle-accurate YMF262 emulation, plus the chip's two timers and status
-  register, so AdLib detection routines find it.
+  cycle-accurate YMF262 emulation (as in DOSBox Staging), plus the chip's
+  two timers and status register, so AdLib detection routines find it.
+  `MSDOS_OPL=dosbox` uses DOSBox's own emulator (DBOPL, from DOSBox 0.74)
+  instead: lighter on the CPU, and the FM sound DOSBox users know.
 * **PC speaker**: counter 2 square waves, and output bit-banged on port
   61h, which is rendered from timestamped events rather than polled.
 

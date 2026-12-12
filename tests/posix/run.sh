@@ -95,7 +95,7 @@ gfx "Mode X: unchained planes, page flip" MODEX.COM 320x240 0,0=pal:64 5,100=pal
 # sound, recorded with MSDOS_SOUND_WAV (no audio device needed)
 snd() {	# NAME PROGRAM EXPECTED_TEXT START END FREQ
 	rm -f "$work/out.wav"
-	out=$(SDL_AUDIODRIVER=dummy MSDOS_SOUND_WAV="$work/out.wav" python3 "$here/ptyrun.py" --timeout 8 "$bin" "$2" 2>&1)
+	out=$(SDL_AUDIODRIVER=dummy MSDOS_SOUND_WAV="$work/out.wav" python3 "$here/ptyrun.py" --timeout 8 "$bin" $2 2>&1)
 	if [ -n "$3" ] && ! printf '%s\n' "$out" | grep -qF -- "$3"; then
 		echo "FAIL $1: expected '$3'"
 		printf '%s\n' "$out" | sed 's/^/     /' | head -5
@@ -109,6 +109,15 @@ snd() {	# NAME PROGRAM EXPECTED_TEXT START END FREQ
 }
 snd "PC speaker: counter 2 at 1 kHz" SPK.COM "" 0.05 0.4 1000
 snd "AdLib: timer detection, OPL3 440 Hz note" OPL.COM "OPL detected, status C0" 0.1 0.4 440
+MSDOS_OPL=dosbox snd "DOSBox OPL (DBOPL): 440 Hz note" OPL.COM "OPL detected, status C0" 0.1 0.4 440
+for engine in nuked dosbox; do
+	MSDOS_OPL=$engine snd "OPL3 mode, panned left ($engine): left" "OPL.COM 3" "OPL detected" 0.1 0.4 440
+	if python3 "$here/wavcheck.py" "$work/out.wav" 0.1 0.4 0 right; then
+		echo "ok   OPL3 mode, panned left ($engine): right silent"
+	else
+		echo "FAIL OPL3 mode, panned left ($engine): right silent"; fails=$((fails + 1))
+	fi
+done
 snd "Sound Blaster: 8-bit auto-init DMA, IRQs" SB.COM "SB DSP 0405, 8-bit IRQs: 1" 0.1 0.8 505
 snd "Sound Blaster: SB16 16-bit DMA IRQ" SB.COM "16-bit IRQs: 1" 0.1 0.8 505
 snd "Sound Blaster: direct DAC from an 8 kHz timer" DAC.COM "" 0.05 0.4 500

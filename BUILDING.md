@@ -66,8 +66,9 @@ On Windows SDL2 is linked statically when the package has a static library
 the programs.
 
 Every executable includes the Sound Blaster 16 / OPL3 emulation
-(`sound.cpp`, with Nuked OPL3 in `nuked_opl3/`, LGPL 2.1 or later). Audio
-goes out through SDL2 on POSIX and waveOut on Windows.
+(`sound.cpp`, with Nuked OPL3 in `nuked_opl3/`, LGPL 2.1 or later, and
+DOSBox's DBOPL in `dbopl/`, GPL 2 or later). Audio goes out through SDL2,
+or waveOut on Windows builds without SDL2.
 
 ## Options
 

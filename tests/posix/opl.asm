@@ -1,6 +1,6 @@
 ; AdLib/OPL: timer detection (as in the AdLib programming guide), then a
 ; 440 Hz sine on channel 0 for ~0.5 s. Prints "OPL detected" and the status
-; bits, or "no OPL".
+; bits, or "no OPL". "OPL 3": in OPL3 mode, panned to the left only.
 cpu 286
 org 100h
 	mov ax, 0460h		; reset both timers
@@ -38,7 +38,20 @@ org 100h
 	mov dx, crlf
 	mov ah, 9
 	int 21h
-	; sine: modulator silent, carrier full, instant attack, sustained
+	cmp byte [80h], 0
+	je .opl2
+	cmp byte [82h], '3'
+	jne .opl2
+	mov dx, 38ah		; OPL3 mode: bank 1 register 05h = 1
+	mov al, 05h
+	out dx, al
+	in al, dx
+	in al, dx
+	inc dx
+	mov al, 1
+	out dx, al
+	mov word [pan], 0c010h	; channel 0: left output only
+.opl2:	; sine: modulator silent, carrier full, instant attack, sustained
 	mov si, regs
 .r:	lodsw
 	or ax, ax
@@ -97,7 +110,8 @@ hex8:	push ax
 	mov ah, 2
 	int 21h
 	ret
-regs	dw 2001h, 2301h, 403fh, 4300h, 60f0h, 63f0h, 8000h, 8300h, 0e000h, 0e300h, 0c000h
+regs	dw 2001h, 2301h, 403fh, 4300h, 60f0h, 63f0h, 8000h, 8300h, 0e000h, 0e300h
+pan	dw 0c000h
 	dw 0a044h, 0b032h, 0
 stat1	db 0
 stat2	db 0
