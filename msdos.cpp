@@ -15652,7 +15652,7 @@ bool pcbios_update_key_code(bool wait, bool remove, UINT16 *key)
 
 DWORD WINAPI pcbios_int_16h_00h_thread(LPVOID)
 {
-	UINT16 key;
+	UINT16 key = 0;
 	bool ret = false;
 	while(kbc_buffer != NULL && !msdos_exit && !ret) {
 		ret = pcbios_update_key_code(true, true, &key);
@@ -15667,7 +15667,7 @@ DWORD WINAPI pcbios_int_16h_00h_thread(LPVOID)
 
 inline void pcbios_int_16h_00h()
 {
-	UINT16 key;
+	UINT16 key = 0;
 	bool ret;
 	do {
 		ret = pcbios_update_key_code(false, true, &key);
@@ -15690,7 +15690,7 @@ inline void pcbios_int_16h_00h()
 
 inline void pcbios_int_16h_01h()
 {
-	UINT16 key;
+	UINT16 key = 0;
 	bool ret;
 	do {
 		ret = pcbios_update_key_code(false, false, &key);

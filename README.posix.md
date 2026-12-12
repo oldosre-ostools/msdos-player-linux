@@ -199,7 +199,10 @@ The INT 33h driver takes its input from wherever the program is shown:
 
 Coordinates follow the usual driver conventions: 8 units per character cell
 in text modes (16 in 40-column modes), 2 per pixel horizontally in 320-wide
-graphics modes, and 1 per pixel otherwise. The wheel reaches INT 33h-unaware
+graphics modes, and 1 per pixel otherwise. A program that sets the range
+for the whole screen in units of its own (0-319 in CGA mode 4, say, to
+draw its own cursor in pixels) gets positions across that range, so its
+cursor stays under the host pointer. The wheel reaches INT 33h-unaware
 programs as cursor keys, as before.
 
 For tests, `MSDOS_WINDOW_EVENTS="ms:move fx fy;ms:down b;ms:up b"` replays

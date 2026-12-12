@@ -294,6 +294,21 @@ static uint16_t opl_addr[2];
 static uint8_t opl_t1, opl_t2, opl_ctrl, opl_status;
 static sound_time opl_t1_start, opl_t2_start;
 
+// Each access to the chip takes ISA bus time (about 1 us), and programs
+// time the chip's timers with loops of port reads, as the AdLib guide does;
+// with the reads emulated much faster than that, a fast host could read the
+// status before the timer runs out. So the chip's clock advances by one PIT
+// tick (0.84 us) per access, and by real time, whichever is ahead.
+static sound_time opl_bus;
+
+static sound_time opl_clock(sound_time now)
+{
+	if(opl_bus < now) {
+		opl_bus = now;
+	}
+	return ++opl_bus;
+}
+
 static void opl_timers(sound_time now)
 {
 	// timer 1 counts 80 us steps, timer 2 320 us steps, from the preset to 256
@@ -765,7 +780,7 @@ bool sound_io_read(unsigned port, sound_time now, uint8_t *val)
 	}
 	// FM status at 388h/38Ah, base+0/2/8 (OPL3: bits 1-2 read 0)
 	if(port == 0x388 || port == 0x38a || port == sb_base || port == sb_base + 2 || port == sb_base + 8) {
-		opl_timers(now);
+		opl_timers(opl_clock(now));
 		*val = opl_status;
 		return true;
 	}
@@ -822,6 +837,7 @@ bool sound_io_write(unsigned port, uint8_t val, sound_time now)
 	else if(port == sb_base + 8 || port == sb_base + 9) fm = port - sb_base - 8;
 	if(fm >= 0) {
 		int bank = fm >> 1;
+		now = opl_clock(now);
 		if(fm & 1) {
 			opl_write(bank, val, now);
 		} else {
