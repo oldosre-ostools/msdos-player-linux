@@ -30648,20 +30648,28 @@ void write_io_byte(UINT32 addr, UINT8 val)
 		break;
 	case 0x81:
 		dma_page_write(0, 2, val);
+		break;
 	case 0x82:
 		dma_page_write(0, 3, val);
+		break;
 	case 0x83:
 		dma_page_write(0, 1, val);
+		break;
 	case 0x87:
 		dma_page_write(0, 0, val);
+		break;
 	case 0x89:
 		dma_page_write(1, 2, val);
+		break;
 	case 0x8a:
 		dma_page_write(1, 3, val);
+		break;
 	case 0x8b:
 		dma_page_write(1, 1, val);
+		break;
 	case 0x8f:
 		dma_page_write(1, 0, val);
+		break;
 	case 0x92:
 		CPU_A20_LINE((val >> 1) & 1);
 		break;
