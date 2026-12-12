@@ -5943,11 +5943,16 @@ static void mouse_geometry(int *w, int *h, int *sx, int *sy)
 	}
 }
 
-// INT 33h positions are multiples of 8 in text modes (whole cells)
+// INT 33h positions are multiples of 8 in text modes (whole cells), and
+// even in modes 0Dh and 13h (as in DOSBox; not in the CGA modes 4 and 5)
 static int mouse_grid_mask_x()
 {
 	int w, h, sx, sy;
 	mouse_geometry(&w, &h, &sx, &sy);
+	if(vga_graphics_active()) {
+		int m = vga_current_mode() & 0x7f;
+		return (m == 0x0d || m == 0x13) ? ~1 : ~0;
+	}
 	return ~(sx - 1);
 }
 
@@ -6014,6 +6019,37 @@ static bool mouse_host_lock_ready = false;
 static mouse_host_event_t mouse_host_queue[256];
 static int mouse_host_head = 0, mouse_host_tail = 0;
 
+// A host pointer position (0..1 across the window) in INT 33h units.
+// Normally that is the video mode's virtual screen (0-639 for 320-pixel
+// modes). Some programs set a range for the whole screen in units of their
+// own instead, such as 0-319 in CGA mode 4, and follow the returned
+// position with a cursor of their own; a real (relative) mouse just moves
+// across that range, so the window maps onto it to keep the two together.
+// A range that only covers part of the screen is left in screen units.
+static int mouse_host_axis(double f, int cells, int unit, int lo, int hi)
+{
+	int full = cells * unit, span = hi + 1;
+	int v;
+	if(lo == 0 && span != full && vga_graphics_active() &&
+	   ((span % cells == 0 && span / cells <= 8) || (cells % span == 0 && cells / span <= 8))) {
+		v = (int)(f * span);			// the program's own full-screen units
+	} else {
+		v = (int)(f * cells) * unit;		// pixels or cells of the mode
+	}
+	return max(lo, min(hi, v));
+}
+
+static void mouse_host_position(double fx, double fy, int *x, int *y)
+{
+	int w, h, sx, sy;
+	mouse_geometry(&w, &h, &sx, &sy);
+	// (max() and min() here are for integers)
+	fx = (fx < 0.0) ? 0.0 : (fx > 0.999999) ? 0.999999 : fx;
+	fy = (fy < 0.0) ? 0.0 : (fy > 0.999999) ? 0.999999 : fy;
+	*x = mouse_host_axis(fx, w, sx, mouse.min_position.x, mouse.max_position.x);
+	*y = mouse_host_axis(fy, h, sy, mouse.min_position.y, mouse.max_position.y);
+}
+
 static void mouse_host_event(double fx, double fy, int buttons, int wheel)
 {
 	(void)wheel;
@@ -6040,12 +6076,9 @@ static void mouse_host_drain()
 	while(mouse_host_tail != mouse_host_head) {
 		mouse_host_event_t e = mouse_host_queue[mouse_host_tail];
 		mouse_host_tail = (mouse_host_tail + 1) & 255;
-		int w, h, sx, sy;
-		mouse_geometry(&w, &h, &sx, &sy);
-		int px = (int)(e.fx * w), py = (int)(e.fy * h);
-		px = max(0, min(w - 1, px));
-		py = max(0, min(h - 1, py));
-		mouse_apply(px * sx, py * sy, true, e.buttons);
+		int x, y;
+		mouse_host_position(e.fx, e.fy, &x, &y);
+		mouse_apply(x, y, true, e.buttons);
 	}
 	LeaveCriticalSection(&mouse_host_lock);
 }
@@ -23032,6 +23065,17 @@ inline void msdos_int_2fh_b8h()
 
 inline void msdos_int_33h_0000h()
 {
+	// like a real driver: cursor hidden and centred, range and mickey
+	// ratio for the current video mode, counters cleared
+	mouse_video_mode_changed();
+	mouse.position.x = mouse.prev_position.x = (mouse.max_position.x + 1) / 2;
+	mouse.position.y = mouse.prev_position.y = (mouse.max_position.y + 1) / 2;
+	mouse.hidden = 1;
+	mouse.mickey.x = 8;
+	mouse.mickey.y = 16;
+	for(int i = 0; i < MAX_MOUSE_BUTTONS; i++) {
+		mouse.buttons[i].pressed_times = mouse.buttons[i].released_times = 0;
+	}
 	CPU_AX = 0xffff; // hardware/driver installed
 	CPU_BX = MAX_MOUSE_BUTTONS;
 }
@@ -23080,8 +23124,8 @@ inline void msdos_int_33h_0003h()
 
 inline void msdos_int_33h_0004h()
 {
-	mouse.position.x = CPU_CX;
-	mouse.position.y = CPU_DX;
+	mouse.position.x = max(mouse.min_position.x, min(mouse.max_position.x, (int)(INT16)CPU_CX));
+	mouse.position.y = max(mouse.min_position.y, min(mouse.max_position.y, (int)(INT16)CPU_DX));
 }
 
 inline void msdos_int_33h_0005h()
@@ -23120,14 +23164,16 @@ inline void msdos_int_33h_0006h()
 
 inline void msdos_int_33h_0007h()
 {
-	mouse.min_position.x = min(CPU_CX, CPU_DX);
-	mouse.max_position.x = max(CPU_CX, CPU_DX);
+	mouse.min_position.x = min((int)(INT16)CPU_CX, (int)(INT16)CPU_DX);
+	mouse.max_position.x = max((int)(INT16)CPU_CX, (int)(INT16)CPU_DX);
+	mouse.position.x = max(mouse.min_position.x, min(mouse.max_position.x, mouse.position.x));
 }
 
 inline void msdos_int_33h_0008h()
 {
-	mouse.min_position.y = min(CPU_CX, CPU_DX);
-	mouse.max_position.y = max(CPU_CX, CPU_DX);
+	mouse.min_position.y = min((int)(INT16)CPU_CX, (int)(INT16)CPU_DX);
+	mouse.max_position.y = max((int)(INT16)CPU_CX, (int)(INT16)CPU_DX);
+	mouse.position.y = max(mouse.min_position.y, min(mouse.max_position.y, mouse.position.y));
 }
 
 inline void msdos_int_33h_0009h()

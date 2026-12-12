@@ -1,7 +1,8 @@
 ; INT 33h: reset, show the cursor, wait for a left click (AX=03h polling),
 ; then report the position at the click and the press/release counters and
 ; positions (AX=05h/06h). "MOUSE G" does it in mode 13h (the window), then
-; returns to text mode to print.
+; returns to text mode to print; "MOUSE C" in CGA mode 4 with the range set
+; to 0-319, in pixels, as some games do.
 ;   prints: "click X,Y presses N at X,Y releases N at X,Y" or "timeout"
 cpu 286
 org 100h
@@ -12,11 +13,23 @@ org 100h
 	mov al, [80h]
 	or al, al
 	jz .text
+	cmp byte [82h], 'C'
+	je .cga
 	cmp byte [82h], 'G'
 	jne .text
 	mov byte [gfx], 1
 	mov ax, 0013h
 	int 10h
+	jmp .text
+.cga:	mov byte [gfx], 1
+	mov ax, 0004h
+	int 10h
+	xor ax, ax		; reset after the mode set, then a range in pixels
+	int 33h
+	mov ax, 7
+	xor cx, cx
+	mov dx, 319
+	int 33h
 .text:	mov ax, 1		; show
 	int 33h
 	; wait for the button down (~5 s)
