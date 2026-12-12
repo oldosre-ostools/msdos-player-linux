@@ -189,25 +189,36 @@ The INT 33h driver takes its input from wherever the program is shown:
 
 * In the terminal, once a program uses the mouse driver (or a PS/2 mouse
   through INT 15h), xterm SGR mouse reporting (`?1000h ?1003h ?1006h`) is
-  switched on.
-  Most terminals support it (xterm, VTE/GNOME Terminal, Konsole, kitty,
-  foot, Windows Terminal, iTerm2). Hold Shift to select text with the
-  terminal as usual. Reporting is switched off on exit.
+  switched on. Most terminals support it (xterm, VTE/GNOME Terminal,
+  Konsole, kitty, foot, Windows Terminal, iTerm2). Hold Shift to select
+  text with the terminal as usual. Reporting is switched off on exit.
 * In the window (text or graphics), the host pointer is used. While the DOS
   cursor is shown, the host cursor is hidden and the window draws the DOS
   one: an arrow in graphics modes, an inverted cell in text modes.
 
-Coordinates follow the usual driver conventions: 8 units per character cell
-in text modes (16 in 40-column modes), 2 per pixel horizontally in 320-wide
-graphics modes, and 1 per pixel otherwise. A program that sets the range
-for the whole screen in units of its own (0-319 in CGA mode 4, say, to
-draw its own cursor in pixels) gets positions across that range, so its
-cursor stays under the host pointer. The wheel reaches INT 33h-unaware
-programs as cursor keys, as before.
+In the window the pointer is absolute: a place in the window is the same
+place on the DOS screen, in the driver's units for the video mode (8 per
+character cell in text modes, 16 in 40-column ones; 2 per pixel across
+320-pixel graphics modes, 1 per pixel otherwise), kept within the range the
+program sets.
 
-For tests, `MSDOS_WINDOW_EVENTS="ms:move fx fy;ms:down b;ms:up b"` replays
-pointer events in the window (times in milliseconds since it opened,
-positions as fractions of the window, buttons 1–3).
+Some programs scale positions their own way instead (Moraff's games set a
+range of 0-500 in every video mode and draw their own cursor), so their
+cursor cannot follow the host pointer. For those, capture the mouse:
+**Ctrl+F10** toggles it, as in DOSBox, and `MSDOS_MOUSE=grab` captures it on
+the first click in the window instead (that click is not passed on). While
+captured, movement reaches the program as mickeys, like a real mouse: a move
+across the window is 640 mickeys across and 480 down, which the program's
+mickey ratio (8 per 8 units across and 16 down by default) turns into
+positions, stopped at its range. `MSDOS_MOUSE_SPEED` scales it (default 1).
+The window releases the mouse when it loses focus.
+
+The wheel reaches INT 33h-unaware programs as cursor keys, as before.
+
+For tests, `MSDOS_WINDOW_EVENTS="ms:move fx fy;ms:down b;ms:up b;ms:grab;ms:rel dfx dfy"`
+replays pointer events in the window (times in milliseconds since it
+opened, positions and motion as fractions of the window, buttons 1–3;
+`grab` toggles capture).
 
 ## DOS-extended programs and Windows
 

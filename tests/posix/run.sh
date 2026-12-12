@@ -144,10 +144,18 @@ if [ ! -f "$work/frame.bmp" ]; then
 	echo "skip window mouse (no graphics window: built without SDL2?)"
 else
 	check "window mouse in mode 13h" "click 160,150 presses 1 at 160,150 releases 1 at 320,50" "$out"
+	# CGA mode 4 with the range set to 0-319 (pixels), as some games do: the
+	# pointer stays where it is on the screen (0-639 across), within the range
 	out=$(SDL_VIDEODRIVER=offscreen \
-		MSDOS_WINDOW_EVENTS="600:move 0.5 0.5;900:move 0.75 0.5;1100:down 1;1400:move 0.999 0.999;1600:up 1" \
+		MSDOS_WINDOW_EVENTS="600:move 0.1 0.5;900:move 0.125 0.5;1100:down 1;1400:move 0.999 0.999;1600:up 1" \
 		run --timeout 10 "$bin" MOUSE.COM C)
-	check "window mouse in CGA mode 4, range set in pixels" "click 240,100 presses 1 at 240,100 releases 1 at 319,199" "$out"
+	check "window mouse in CGA mode 4, range 0-319: screen position" "click 80,100 presses 1 at 80,100 releases 1 at 319,199" "$out"
+	# captured (Ctrl+F10): relative motion in mickeys, as a real mouse; the
+	# position starts at 319 (the centre, 320, clamped to the range)
+	out=$(SDL_VIDEODRIVER=offscreen \
+		MSDOS_WINDOW_EVENTS="600:grab;900:rel -0.25 0;1100:down 1;1400:rel 1 1;1600:up 1" \
+		run --timeout 10 "$bin" MOUSE.COM C)
+	check "captured mouse: mickeys, the program's range" "click 159,100 presses 1 at 159,100 releases 1 at 319,199" "$out"
 	rm -f "$work/frame.bmp"
 	SDL_VIDEODRIVER=offscreen MSDOS_WINDOW_DUMP="$work/frame.bmp" MSDOS_WINDOW_EVENTS="500:move 0.5 0.5" \
 		run --timeout 9 "$bin" MOUSE.COM G >/dev/null

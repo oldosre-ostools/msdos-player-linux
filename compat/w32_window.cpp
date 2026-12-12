@@ -27,6 +27,7 @@
 #include <SDL.h>
 #include <ctype.h>
 #include <stdio.h>
+#include <string.h>
 #include <thread>
 #include <atomic>
 
@@ -208,7 +209,7 @@ static std::vector<scripted> load_script(void)
 		if(n >= 2) {
 			x.at = at;
 			x.what = what[0];
-			if(x.what == 'm') { x.fx = p1; x.fy = p2; }
+			if(x.what == 'm' || x.what == 'r') { x.fx = p1; x.fy = p2; }
 			else x.b = (int)p1;
 			v.push_back(x);
 		}
@@ -298,13 +299,38 @@ static void window_thread(bool text)
 	int mbuttons = 0;
 	double mfx = 0.5, mfy = 0.5;
 	double last_cfx = -1, last_cfy = -1;
-	bool system_cursor = true;
+	bool system_cursor = true, system_cursor_dirty = false;
 	std::vector<scripted> script = load_script();
 	size_t script_pos = 0;
 	uint32_t t_open = SDL_GetTicks();
 	auto mouse_to_dos = [&]() {
 		w32_mouse_event_fn f = mouse_ev.load();
-		if(f) f(mfx, mfy, mbuttons, 0);
+		if(f) f(0, mfx, mfy, mbuttons, 0);
+	};
+	/* captured mouse: relative motion, like a real mouse (Ctrl+F10, or the
+	   first click with MSDOS_MOUSE=grab, as DOSBox's autolock) */
+	const char *mouse_opt = getenv("MSDOS_MOUSE");
+	bool grab_on_click = mouse_opt && strcmp(mouse_opt, "grab") == 0;
+	bool grabbed = false;
+	std::string base_title = "MS-DOS Player", shown_title;
+	auto update_title = [&]() {
+		std::string t = base_title;
+		if(grabbed) t += " - mouse captured (Ctrl+F10 releases)";
+		if(t != shown_title) {
+			SDL_SetWindowTitle(win, t.c_str());
+			shown_title = t;
+		}
+	};
+	auto set_grab = [&](bool on) {
+		if(on == grabbed || !mouse_ev.load()) return;
+		grabbed = on;
+		SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
+		if(!on) system_cursor_dirty = true;
+		update_title();
+	};
+	auto mouse_rel_to_dos = [&](double dfx, double dfy) {
+		w32_mouse_event_fn f = mouse_ev.load();
+		if(f) f(1, dfx, dfy, mbuttons, 0);
 	};
 	auto mouse_at = [&](int x, int y) {
 		mfx = logical_w > 0 ? (double)x / logical_w : 0;
@@ -349,6 +375,10 @@ static void window_thread(bool text)
 					break;
 				case SDL_KEYDOWN:
 				case SDL_KEYUP: {
+					if(ev.key.keysym.sym == SDLK_F10 && (SDL_GetModState() & KMOD_CTRL)) {
+						if(ev.type == SDL_KEYDOWN && !ev.key.repeat) set_grab(!grabbed);
+						break;	/* the window's own key */
+					}
 					for(auto &k : keys) {
 						if(k.sc != ev.key.keysym.scancode) continue;
 						DWORD ctrl = control_state();
@@ -361,17 +391,31 @@ static void window_thread(bool text)
 				}
 				case SDL_WINDOWEVENT:
 					have_last = false;	/* exposed/resized: redraw */
+					if(ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) set_grab(false);
 					break;
 				case SDL_MOUSEMOTION:
-					mouse_at(ev.motion.x, ev.motion.y);
-					mouse_to_dos();
+					if(grabbed) {
+						/* (scaled to the logical size, like the positions) */
+						mouse_rel_to_dos((double)ev.motion.xrel / logical_w, (double)ev.motion.yrel / logical_h);
+					} else {
+						mouse_at(ev.motion.x, ev.motion.y);
+						mouse_to_dos();
+					}
 					break;
 				case SDL_MOUSEBUTTONDOWN:
 				case SDL_MOUSEBUTTONUP:
-					mouse_at(ev.button.x, ev.button.y);
+					if(!grabbed && grab_on_click && ev.type == SDL_MOUSEBUTTONDOWN && mouse_ev.load()) {
+						set_grab(true);
+						break;	/* the capturing click is not the program's */
+					}
 					if(ev.type == SDL_MOUSEBUTTONDOWN) mbuttons |= button_bit(ev.button.button);
 					else mbuttons &= ~button_bit(ev.button.button);
-					mouse_to_dos();
+					if(grabbed) {
+						mouse_rel_to_dos(0, 0);
+					} else {
+						mouse_at(ev.button.x, ev.button.y);
+						mouse_to_dos();
+					}
 					break;
 				default:
 					break;
@@ -380,17 +424,22 @@ static void window_thread(bool text)
 		}
 		while(script_pos < script.size() && SDL_GetTicks() - t_open >= script[script_pos].at) {
 			const scripted &e = script[script_pos++];
+			if(e.what == 'g') { set_grab(!grabbed); continue; }
+			if(e.what == 'r') { mouse_rel_to_dos(e.fx, e.fy); continue; }
 			if(e.what == 'm') { mfx = e.fx; mfy = e.fy; }
 			else if(e.what == 'd') mbuttons |= e.b;
 			else if(e.what == 'u') mbuttons &= ~e.b;
-			mouse_to_dos();
+			if(grabbed) mouse_rel_to_dos(0, 0);
+			else mouse_to_dos();
 		}
 		/* the DOS mouse cursor, drawn by us while the driver shows it */
 		double cfx = 0, cfy = 0;
 		w32_mouse_cursor_fn cf = mouse_cur.load();
 		bool dos_cursor = cf && cf(&cfx, &cfy);
-		if(dos_cursor == system_cursor) {
+		if(dos_cursor == system_cursor || system_cursor_dirty) {
+			/* (hidden anyway while captured) */
 			system_cursor = !dos_cursor;
+			system_cursor_dirty = false;
 			SDL_ShowCursor(system_cursor ? SDL_ENABLE : SDL_DISABLE);
 		}
 		if(!dos_cursor) cfx = cfy = -1;
@@ -418,7 +467,8 @@ static void window_thread(bool text)
 		bool cursor = (t / 133) % 2 == 0;	/* cursor blinks twice as fast */
 		w32con_snapshot(snap);
 		if(snap.title != last_title) {
-			SDL_SetWindowTitle(win, snap.title.empty() ? "MS-DOS Player" : snap.title.c_str());
+			base_title = snap.title.empty() ? "MS-DOS Player" : snap.title;
+			update_title();
 			last_title = snap.title;
 		}
 		bool changed = !have_last || snap.w != last.w || snap.h != last.h || snap.cells != last.cells ||

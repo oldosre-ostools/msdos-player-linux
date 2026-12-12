@@ -5905,10 +5905,8 @@ void change_console_size(int width, int height)
 	*(UINT16 *)(mem + 0x44c) = regen;
 	*(UINT8  *)(mem + 0x484) = scr_height - 1;
 	
-	mouse.min_position.x = 0;
-	mouse.min_position.y = 0;
-	mouse.max_position.x = 8 * (scr_width  - 1);
-	mouse.max_position.y = 8 * (scr_height - 1);
+	// the whole text screen in mouse units: 0-639 x 0-199 for 80x25
+	mouse_video_mode_changed();
 }
 
 void clear_scr_buffer(WORD attr)
@@ -5978,10 +5976,28 @@ void mouse_video_mode_changed()
 	}
 }
 
-// buttons: bit 0 left, bit 1 right, bit 2 middle
+// motion counters for AX=000Bh, in mickeys
+static int mouse_motion_x = 0, mouse_motion_y = 0;
+
+// buttons: bit 0 left, bit 1 right, bit 2 middle. 'moved' positions update
+// only while the program uses the mouse (console input only reports it then)
 void mouse_apply(int x, int y, bool moved, int buttons)
 {
-	if(moved && (mouse.hidden == 0 || mouse.enabled_ps2)) {
+	mouse_apply_ex(x, y, moved && (mouse.hidden == 0 || mouse.enabled_ps2), buttons, false, 0, 0);
+}
+
+// 'relative': the motion counters take mx, my (mickeys) instead of the
+// change of position, which stops at the range's edges
+void mouse_apply_ex(int x, int y, bool moved, int buttons, bool relative, int mx, int my)
+{
+	if(relative) {
+		mouse_motion_x += mx;
+		mouse_motion_y += my;
+	} else if(moved) {
+		mouse_motion_x += (x - mouse.position.x) * mouse.mickey.x / 8;
+		mouse_motion_y += (y - mouse.position.y) * mouse.mickey.y / 8;
+	}
+	if(moved) {
 		if(mouse.position.x != x || mouse.position.y != y) {
 			mouse.position.x = x;
 			mouse.position.y = y;
@@ -6012,33 +6028,20 @@ void mouse_apply(int x, int y, bool moved, int buttons)
 	}
 }
 
-// pointer events from the window (its own thread), applied on the CPU thread
-struct mouse_host_event_t { double fx, fy; int buttons; };
+// pointer events from the window (its own thread), applied on the CPU thread:
+// absolute positions (0..1 across the window) or, while the window has the
+// mouse captured, relative motion (window fractions moved)
+struct mouse_host_event_t { int relative; double x, y; int buttons; };
 static CRITICAL_SECTION mouse_host_lock;
 static bool mouse_host_lock_ready = false;
 static mouse_host_event_t mouse_host_queue[256];
 static int mouse_host_head = 0, mouse_host_tail = 0;
+static double mouse_rel_frac_x = 0, mouse_rel_frac_y = 0;	// sub-unit motion
 
-// A host pointer position (0..1 across the window) in INT 33h units.
-// Normally that is the video mode's virtual screen (0-639 for 320-pixel
-// modes). Some programs set a range for the whole screen in units of their
-// own instead, such as 0-319 in CGA mode 4, and follow the returned
-// position with a cursor of their own; a real (relative) mouse just moves
-// across that range, so the window maps onto it to keep the two together.
-// A range that only covers part of the screen is left in screen units.
-static int mouse_host_axis(double f, int cells, int unit, int lo, int hi)
-{
-	int full = cells * unit, span = hi + 1;
-	int v;
-	if(lo == 0 && span != full && vga_graphics_active() &&
-	   ((span % cells == 0 && span / cells <= 8) || (cells % span == 0 && cells / span <= 8))) {
-		v = (int)(f * span);			// the program's own full-screen units
-	} else {
-		v = (int)(f * cells) * unit;		// pixels or cells of the mode
-	}
-	return max(lo, min(hi, v));
-}
-
+// An absolute host pointer position in INT 33h units: the same place on the
+// screen of the video mode (0-639 across a 320-pixel mode), within the
+// program's range. Programs that scale positions their own way (Moraff's
+// games use 0-500 in every mode) are for the captured mouse instead.
 static void mouse_host_position(double fx, double fy, int *x, int *y)
 {
 	int w, h, sx, sy;
@@ -6046,11 +6049,11 @@ static void mouse_host_position(double fx, double fy, int *x, int *y)
 	// (max() and min() here are for integers)
 	fx = (fx < 0.0) ? 0.0 : (fx > 0.999999) ? 0.999999 : fx;
 	fy = (fy < 0.0) ? 0.0 : (fy > 0.999999) ? 0.999999 : fy;
-	*x = mouse_host_axis(fx, w, sx, mouse.min_position.x, mouse.max_position.x);
-	*y = mouse_host_axis(fy, h, sy, mouse.min_position.y, mouse.max_position.y);
+	*x = max(mouse.min_position.x, min(mouse.max_position.x, (int)(fx * w) * sx));
+	*y = max(mouse.min_position.y, min(mouse.max_position.y, (int)(fy * h) * sy));
 }
 
-static void mouse_host_event(double fx, double fy, int buttons, int wheel)
+static void mouse_host_event(int relative, double x, double y, int buttons, int wheel)
 {
 	(void)wheel;
 	if(!mouse_host_lock_ready) {
@@ -6059,12 +6062,41 @@ static void mouse_host_event(double fx, double fy, int buttons, int wheel)
 	EnterCriticalSection(&mouse_host_lock);
 	int next = (mouse_host_head + 1) & 255;
 	if(next != mouse_host_tail) {
-		mouse_host_queue[mouse_host_head].fx = fx;
-		mouse_host_queue[mouse_host_head].fy = fy;
+		mouse_host_queue[mouse_host_head].relative = relative;
+		mouse_host_queue[mouse_host_head].x = x;
+		mouse_host_queue[mouse_host_head].y = y;
 		mouse_host_queue[mouse_host_head].buttons = buttons;
 		mouse_host_head = next;
 	}
 	LeaveCriticalSection(&mouse_host_lock);
+}
+
+// Captured motion, as a real mouse: mickeys (a move across the window is
+// 640 mickeys across, 480 down; MSDOS_MOUSE_SPEED scales it), turned into
+// positions by the program's mickey ratio (AX=000Fh: by default 8 mickeys
+// per 8 units across, 16 down) and stopped by its range.
+static void mouse_host_relative(double dfx, double dfy, int buttons)
+{
+	static double speed = -1;
+	if(speed < 0) {
+		const char *e = getenv("MSDOS_MOUSE_SPEED");
+		speed = e ? atof(e) : 1.0;
+		if(!(speed > 0)) speed = 1.0;
+	}
+	static double mick_x = 0, mick_y = 0;
+	mick_x += dfx * 640 * speed;
+	mick_y += dfy * 480 * speed;
+	int mx = (int)mick_x, my = (int)mick_y;
+	mick_x -= mx;
+	mick_y -= my;
+	mouse_rel_frac_x += (double)mx * 8 / (mouse.mickey.x > 0 ? mouse.mickey.x : 8);
+	mouse_rel_frac_y += (double)my * 8 / (mouse.mickey.y > 0 ? mouse.mickey.y : 16);
+	int ux = (int)mouse_rel_frac_x, uy = (int)mouse_rel_frac_y;
+	mouse_rel_frac_x -= ux;
+	mouse_rel_frac_y -= uy;
+	int x = max(mouse.min_position.x, min(mouse.max_position.x, mouse.position.x + ux));
+	int y = max(mouse.min_position.y, min(mouse.max_position.y, mouse.position.y + uy));
+	mouse_apply_ex(x, y, true, buttons, true, mx, my);
 }
 
 static void mouse_host_drain()
@@ -6076,9 +6108,14 @@ static void mouse_host_drain()
 	while(mouse_host_tail != mouse_host_head) {
 		mouse_host_event_t e = mouse_host_queue[mouse_host_tail];
 		mouse_host_tail = (mouse_host_tail + 1) & 255;
-		int x, y;
-		mouse_host_position(e.fx, e.fy, &x, &y);
-		mouse_apply(x, y, true, e.buttons);
+		if(e.relative) {
+			mouse_host_relative(e.x, e.y, e.buttons);
+		} else {
+			// the driver tracks the pointer whether or not it shows it
+			int x, y;
+			mouse_host_position(e.x, e.y, &x, &y);
+			mouse_apply_ex(x, y, true, e.buttons, false, 0, 0);
+		}
 	}
 	LeaveCriticalSection(&mouse_host_lock);
 }
@@ -23107,6 +23144,7 @@ inline void msdos_int_33h_0000h()
 	mouse.hidden = 1;
 	mouse.mickey.x = 8;
 	mouse.mickey.y = 16;
+	mouse_motion_x = mouse_motion_y = 0;
 	for(int i = 0; i < MAX_MOUSE_BUTTONS; i++) {
 		mouse.buttons[i].pressed_times = mouse.buttons[i].released_times = 0;
 	}
@@ -23227,12 +23265,9 @@ inline void msdos_int_33h_000bh()
 //	if(mouse.hidden > 0) {
 		update_console_input();
 //	}
-	int dx = (mouse.position.x - mouse.prev_position.x) * mouse.mickey.x / 8;
-	int dy = (mouse.position.y - mouse.prev_position.y) * mouse.mickey.y / 8;
-	mouse.prev_position.x = mouse.position.x;
-	mouse.prev_position.y = mouse.position.y;
-	CPU_CX = dx;
-	CPU_DX = dy;
+	CPU_CX = (UINT16)mouse_motion_x;
+	CPU_DX = (UINT16)mouse_motion_y;
+	mouse_motion_x = mouse_motion_y = 0;
 }
 
 inline void msdos_int_33h_000ch()
@@ -26616,8 +26651,7 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 	mouse.enabled = true;	// from DOSBox
 	mouse.hidden = 1;	// hidden in default ???
 	mouse.old_hidden = 1;	// from DOSBox
-	mouse.max_position.x = 8 * (scr_width  - 1);
-	mouse.max_position.y = 8 * (scr_height - 1);
+	mouse_video_mode_changed();
 	mouse.mickey.x = 8;
 	mouse.mickey.y = 16;
 	
