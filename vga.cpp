@@ -488,8 +488,14 @@ void vga_draw_char(int col, int row, uint8_t ch, uint8_t color, uint8_t bg, int 
 	if(model == 0) {
 		return;
 	}
+	// the font is the one INT 43h points to, as the BIOS draws it, so that
+	// programs can install their own (AX=1121h or the vector itself); in the
+	// CGA modes characters 80h-FFh come from INT 1Fh's 8x8 table
 	int ch_h = bios.char_height;
-	const uint8_t *glyph = (ch_h == 8) ? vga_font_8x8 + ch * 8 : (ch_h == 14) ? vga_font_8x14 + ch * 14 : vga_font_8x16 + ch * 16;
+	uint8_t mode = mem[0x449] & 0x7f;
+	uint8_t vec = (ch >= 0x80 && ch_h == 8 && mode >= 4 && mode <= 6) ? 0x1f : 0x43;
+	uint32_t font = (uint32_t)(mem[vec * 4 + 2] | (mem[vec * 4 + 3] << 8)) * 16 + (mem[vec * 4] | (mem[vec * 4 + 1] << 8));
+	const uint8_t *glyph = mem + ((font + (vec == 0x1f ? (ch - 0x80) : ch) * ch_h) & 0xfffff);
 	int x0 = col * 8, y0 = row * ch_h;
 	bool xor_mode = (color & 0x80) && model != 3;
 	for(int y = 0; y < ch_h; y++) {
@@ -564,4 +570,11 @@ void vga_cga_color_select(uint8_t val)
 	if(cur_mode == 5) {
 		ac[2] = 4 | intensity;
 	}
+}
+
+void vga_copy_rom_fonts(uint8_t *dst)
+{
+	memcpy(dst, vga_font_8x8, sizeof(vga_font_8x8));
+	memcpy(dst + sizeof(vga_font_8x8), vga_font_8x14, sizeof(vga_font_8x14));
+	memcpy(dst + sizeof(vga_font_8x8) + sizeof(vga_font_8x14), vga_font_8x16, sizeof(vga_font_8x16));
 }

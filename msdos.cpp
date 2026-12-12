@@ -12448,6 +12448,12 @@ void pcbios_set_graphics_mode(int mode, bool clear)
 	mem[0x466] = (mode == 6) ? 0x3f : 0x30;
 	mem[0x484] = b->rows - 1;
 	*(UINT16 *)(mem + 0x485) = b->char_height;
+	{
+		// INT 43h: the ROM font of the mode's character height
+		UINT32 font = (b->char_height == 14) ? VGA_FONT_8X14 : (b->char_height == 16) ? VGA_FONT_8X16 : VGA_FONT_8X8;
+		*(UINT16 *)(mem + 4 * 0x43 + 0) = font & 0x0f;
+		*(UINT16 *)(mem + 4 * 0x43 + 2) = font >> 4;
+	}
 	if(clear) {
 		mem[0x487] &= ~0x80;
 	} else {
@@ -13178,11 +13184,54 @@ inline void pcbios_int_10h_11h()
 		pcbios_set_font_size(font_width, font_height);
 		pcbios_set_console_size(80, 25, true);
 		break;
-	case 0x30:
-		CPU_LOAD_SREG(CPU_ES_INDEX, 0x0000);
-		CPU_BP = 0;
-		CPU_CX = mem[0x485];
-		CPU_DL = mem[0x484];
+	case 0x20: // set INT 1Fh (user 8x8 font, characters 80h-FFh)
+		*(UINT16 *)(mem + 4 * 0x1f + 0) = CPU_BP;
+		*(UINT16 *)(mem + 4 * 0x1f + 2) = CPU_ES;
+		break;
+	case 0x21: // set INT 43h: user graphics font, CX bytes per character
+	case 0x22: // ROM 8x14
+	case 0x23: // ROM 8x8
+	case 0x24: // ROM 8x16
+		{
+			UINT32 font = (CPU_AL == 0x22) ? VGA_FONT_8X14 : (CPU_AL == 0x23) ? VGA_FONT_8X8 : VGA_FONT_8X16;
+			if(CPU_AL == 0x21) {
+				*(UINT16 *)(mem + 4 * 0x43 + 0) = CPU_BP;
+				*(UINT16 *)(mem + 4 * 0x43 + 2) = CPU_ES;
+			} else {
+				*(UINT16 *)(mem + 4 * 0x43 + 0) = font & 0x0f;
+				*(UINT16 *)(mem + 4 * 0x43 + 2) = font >> 4;
+			}
+			// rows: BL 0 = DL, 1 = 14, 2 = 25, 3 = 43 (the drawing height
+			// stays the mode's)
+			static const UINT8 rows[4] = {0, 14, 25, 43};
+			int r = (CPU_BL == 0) ? CPU_DL : (CPU_BL <= 3) ? rows[CPU_BL] : 0;
+			if(r > 0) {
+				mem[0x484] = r - 1;
+			}
+		}
+		break;
+	case 0x30: // get font information
+		{
+			UINT32 font;
+			switch(CPU_BH) {
+			case 0x00: font = *(UINT16 *)(mem + 4 * 0x1f + 2) * 16 + *(UINT16 *)(mem + 4 * 0x1f); break;
+			case 0x01: font = *(UINT16 *)(mem + 4 * 0x43 + 2) * 16 + *(UINT16 *)(mem + 4 * 0x43); break;
+			case 0x02: font = VGA_FONT_8X14; break;
+			case 0x03: font = VGA_FONT_8X8; break;
+			case 0x04: font = VGA_FONT_8X8 + 128 * 8; break;
+			case 0x06: font = VGA_FONT_8X16; break;
+			default:   font = VGA_FONT_ALT; break;	// 05h, 07h: 9-wide alternates (none)
+			}
+			if(CPU_BH <= 0x01) {
+				CPU_LOAD_SREG(CPU_ES_INDEX, *(UINT16 *)(mem + 4 * (CPU_BH ? 0x43 : 0x1f) + 2));
+				CPU_BP = *(UINT16 *)(mem + 4 * (CPU_BH ? 0x43 : 0x1f));
+			} else {
+				CPU_LOAD_SREG(CPU_ES_INDEX, font >> 4);
+				CPU_BP = font & 0x0f;
+			}
+			CPU_CX = *(UINT16 *)(mem + 0x485);	// height of the current font
+			CPU_DL = mem[0x484];			// rows - 1
+		}
 		break;
 	default:
 		unimplemented_10h("int %02Xh (AX=%04X BX=%04X CX=%04X DX=%04X SI=%04X DI=%04X DS=%04X ES=%04X)\n", 0x10, CPU_AX, CPU_BX, CPU_CX, CPU_DX, CPU_SI, CPU_DI, CPU_DS, CPU_ES);
@@ -26777,6 +26826,8 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 			0x00, 0x00, 0x00, 0x00,
 		};
 		memcpy(mem + VGA_STATIC_FUNC_TOP, func, sizeof(func));
+		vga_copy_rom_fonts(mem + VGA_FONT_8X8);
+		mem[VGA_FONT_ALT] = 0;	// no 9-pixel-wide alternates
 		if(!vga_enabled) {
 			// text modes only
 			mem[VGA_STATIC_FUNC_TOP + 0] = 0x8f;	// 00h-03h, 07h
@@ -27433,6 +27484,10 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 	*(UINT16 *)(mem + 4 * 0x1c + 0) = 0x000a;		// FOSSIL timer
 	*(UINT16 *)(mem + 4 * 0x1c + 2) = FOSSIL_TOP >> 4;
 #endif
+	*(UINT16 *)(mem + 4 * 0x1f + 0) = (VGA_FONT_8X8 + 128 * 8) & 0x0f;	// 8x8 font, characters 80h-FFh
+	*(UINT16 *)(mem + 4 * 0x1f + 2) = (VGA_FONT_8X8 + 128 * 8) >> 4;
+	*(UINT16 *)(mem + 4 * 0x43 + 0) = VGA_FONT_8X8 & 0x0f;	// graphics font (set by mode sets)
+	*(UINT16 *)(mem + 4 * 0x43 + 2) = VGA_FONT_8X8 >> 4;
 	*(UINT16 *)(mem + 4 * 0x22 + 0) = 0x0000;		// boot
 	*(UINT16 *)(mem + 4 * 0x22 + 2) = 0xffff;
 	*(UINT16 *)(mem + 4 * 0x67 + 0) = 0x0012;		// EMS

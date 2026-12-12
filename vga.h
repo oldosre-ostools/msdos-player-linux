@@ -53,6 +53,8 @@ const vga_bios_mode *vga_bios_info();
 void vga_put_pixel(int x, int y, uint8_t color, int page);
 uint8_t vga_get_pixel(int x, int y, int page);
 void vga_draw_char(int col, int row, uint8_t ch, uint8_t color, uint8_t bg, int page);
+// the ROM fonts, one after the other: 8x8, 8x14, 8x16 (9728 bytes)
+void vga_copy_rom_fonts(uint8_t *dst);
 void vga_scroll(int top, int left, int bottom, int right, int lines, uint8_t fill, bool up, int page);
 // CGA color select (port 3D9h, INT 10h AH=0Bh)
 void vga_cga_color_select(uint8_t val);

@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -144,6 +144,16 @@ if [ ! -f "$work/frame.bmp" ]; then
 	echo "skip window mouse (no graphics window: built without SDL2?)"
 else
 	check "window mouse in mode 13h" "click 160,150 presses 1 at 160,150 releases 1 at 320,50" "$out"
+	# font pointers (AX=1130h) lead to the ROM fonts; AX=1121h fonts are drawn
+	out=$(SDL_VIDEODRIVER=offscreen run "$bin" FONT.COM)
+	check "BIOS font pointers (8x8, 8x14, 8x16, INT 1Fh, INT 43h)" "1236 1424 1622 996 1622" "$out"
+	rm -f "$work/frame.bmp"
+	SDL_VIDEODRIVER=offscreen MSDOS_WINDOW_DUMP="$work/frame.bmp" run --timeout 4 --keys '<2500>| ' "$bin" FONT.COM G >/dev/null
+	if python3 "$here/gfxcheck.py" "$work/frame.bmp" 320x200 0,0=FFFFFF 7,7=FFFFFF 8,0=000000 0,8=000000; then
+		echo "ok   graphics text uses the font set with AX=1121h"
+	else
+		echo "FAIL graphics text uses the font set with AX=1121h"; fails=$((fails + 1))
+	fi
 	# CGA mode 4 with the range set to 0-319 (pixels), as some games do: the
 	# pointer stays where it is on the screen (0-639 across), within the range
 	out=$(SDL_VIDEODRIVER=offscreen \
