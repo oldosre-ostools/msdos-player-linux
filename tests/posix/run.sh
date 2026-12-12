@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -122,6 +122,12 @@ snd "Sound Blaster: 8-bit auto-init DMA, IRQs" SB.COM "SB DSP 0405, 8-bit IRQs: 
 snd "Sound Blaster: SB16 16-bit DMA IRQ" SB.COM "16-bit IRQs: 1" 0.1 0.8 505
 snd "Sound Blaster: direct DAC from an 8 kHz timer" DAC.COM "" 0.05 0.4 500
 snd "PC speaker: bit-banged on port 61h from an 8 kHz timer" BANG.COM "" 0.05 0.4 500
+
+# Windows is hidden from DOS-extended programs (they look for DPMI first)
+out=$(run "$bin" WINDOWS.COM)
+check "Windows hidden after a DPMI installation check" "WD" "$out"
+out=$(run "$bin" -d WINDOWS.COM)
+check "-d: no Windows at all" "DD" "$out"
 
 # INT 33h mouse: xterm SGR reports in the terminal (8 units per cell)
 out=$(run --timeout 8 --keys '<1500>|\x1b[<35;30;10M|<200>|\x1b[<0;41;13M|<300>|\x1b[<0;43;14m|<500>' "$bin" MOUSE.COM)

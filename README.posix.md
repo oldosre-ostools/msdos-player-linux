@@ -209,6 +209,16 @@ For tests, `MSDOS_WINDOW_EVENTS="ms:move fx fy;ms:down b;ms:up b"` replays
 pointer events in the window (times in milliseconds since it opened,
 positions as fractions of the window, buttons 1–3).
 
+## DOS-extended programs and Windows
+
+Like upstream, the emulator tells programs that they run under Windows
+(INT 2Fh AX=1600h/160Ah), unless `-d` is given. A program that asks for a
+DPMI host and finds none, or uses VCPI (`-x`), is told it runs under plain
+DOS instead, as long as it (or the DPMI host it left resident, such as
+CWSDPMI) is loaded: no real Windows would leave it in that state, and
+programs that see Windows pick Windows-only code paths (Quake's
+"Win95" memory handling, for one).
+
 ## Not yet available on POSIX
 
 * Serial ports (`SUPPORT_UART`), printers (np21 printer emulation), VDDs.

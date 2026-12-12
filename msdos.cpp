@@ -22224,6 +22224,36 @@ inline void msdos_int_2fh_15h()
 	}
 }
 
+// The Windows that the emulator pretends to run under (INT 2Fh 16xxh and
+// friends) is hidden from protected-mode programs that bring their own DOS
+// extender: one that asks for a DPMI host (and finds none) or uses VCPI could
+// never run like that under Windows, and programs that see Windows choose
+// their Windows code paths (Quake takes the Win95 one, with memory handling
+// meant for Windows' DPMI host). It stays hidden while that program, or the
+// DPMI host it left resident (CWSDPMI), holds memory.
+static UINT16 pm_client_psp = 0;
+
+static void windows_hide_from_pm_client()
+{
+	if(!no_windows && pm_client_psp == 0) {
+		pm_client_psp = current_psp;
+	}
+}
+
+static bool windows_visible()
+{
+	if(no_windows) {
+		return(false);
+	}
+	if(pm_client_psp != 0) {
+		if(pm_client_psp == current_psp || msdos_mem_get_last_mcb(first_mcb, pm_client_psp) != -1) {
+			return(false);
+		}
+		pm_client_psp = 0;
+	}
+	return(true);
+}
+
 inline void msdos_int_2fh_16h()
 {
 #if 0
@@ -22232,7 +22262,7 @@ inline void msdos_int_2fh_16h()
 	
 	switch(CPU_AL) {
 	case 0x00: // Windows - Windows Enhanced Mode Installation Check
-		if(no_windows) {
+		if(!windows_visible()) {
 			// neither Windows 3.x enhanced mode nor Windows/386 2.x running
 //			CPU_AL = 0x00;
 		} else {
@@ -22251,7 +22281,7 @@ inline void msdos_int_2fh_16h()
 	case 0x07: // Virtual Device Call API
 		break;
 	case 0x0a: // Windows - Identify Windows Version And Type
-		if(!no_windows) {
+		if(windows_visible()) {
 			CPU_AX = 0x0000;
 			CPU_BH = win_major_version;
 			CPU_BL = win_minor_version;
@@ -22273,9 +22303,13 @@ inline void msdos_int_2fh_16h()
 	case 0x82: // Windows 3+ - End Critical Section
 	case 0x85: // Windows 3+ - Switch VMs and Call Back
 	case 0x86: // Windows 3+ - Detect DPMI Server
-	case 0x87: // Windows 3+ - DPMI Installation Check
 	case 0x8a: // Windows 3+ - Get DPMI Capabilities
 		// function not supported, do not clear AX
+		break;
+	case 0x87: // Windows 3+ - DPMI Installation Check
+		// not supported, do not clear AX; the caller is a protected-mode
+		// program that will now look for VCPI or XMS, as on plain DOS
+		windows_hide_from_pm_client();
 		break;
 #if 0
 	case 0x11: // MS-DOS 7 kernel - Get Shess Parameters
@@ -22300,12 +22334,12 @@ inline void msdos_int_2fh_16h()
 		CPU_AL = 0x00;
 		break;
 	case 0x83: // Windows 3+ - Get Current Virtual Machine ID
-		if(!no_windows) {
+		if(windows_visible()) {
 			CPU_BX = 0x01; // system vm id
 		}
 		break;
 	case 0x84: // Windows 3+ - Get Device API Entry Point
-		if(!no_windows) {
+		if(windows_visible()) {
 			if(CPU_BX == 0x0005) { // VTD
 				CPU_LOAD_SREG(CPU_ES_INDEX, DUMMY_TOP >> 4);
 				CPU_DI = DUMMY_VXD_VTD;
@@ -22319,17 +22353,17 @@ inline void msdos_int_2fh_16h()
 		}
 		break;
 	case 0x8b: // Windows 3.1 - Set Focus to Specified Virtual Machine
-		if(!no_windows && (CPU_BX == 0x0000 || CPU_BX == 0x0001)) {
+		if(windows_visible() && (CPU_BX == 0x0000 || CPU_BX == 0x0001)) {
 			CPU_AX = 0x0000; // successful
 		}
 		break;
 	case 0x8e: // Windows 95 - Title - Set/Clear Application/Window Title
-		if(!no_windows) {
+		if(windows_visible()) {
 			CPU_AX = 0x00; // failed
 		}
 		break;
 	case 0x8f:// Windows 95 - Close Awareness
-		if(!no_windows) {
+		if(windows_visible()) {
 			switch(CPU_DH) {
 			case 0x01: // Windows95 - Close Awareness - Query Close
 //				CPU_AX = 0x0000; // close command selected but not yet acknowledged
@@ -22356,7 +22390,7 @@ inline void msdos_int_2fh_17h()
 	HGLOBAL hMem = NULL;
 	LPVOID lpLock = NULL;
 	
-	if(no_windows) {
+	if(!windows_visible()) {
 		return;
 	}
 	switch(CPU_AL) {
@@ -22560,13 +22594,13 @@ inline void msdos_int_2fh_40h()
 {
 	switch(CPU_AL) {
 	case 0x00:
-		if(!no_windows) {
+		if(windows_visible()) {
 			// Windows 3+ - Get Virtual Device Driver (VDD) Capabilities
 			CPU_AL = 0x01; // does not virtualize video access
 		}
 		break;
 	case 0x07:
-		if(!no_windows) {
+		if(windows_visible()) {
 			// Windows 3.x - Enable VDD Trapping of Video Registers
 		}
 		break;
@@ -24334,6 +24368,7 @@ inline void msdos_int_67h_deh()
 	} else if(CPU_AL == 0x00) {
 		CPU_AH = 0x00;
 		CPU_BX = 0x0100;
+		windows_hide_from_pm_client();	// a VCPI client: no Windows has VCPI
 	} else if(CPU_AL == 0x01) {
 		CPU_AH = 0x00;
 		// from DOSBox
