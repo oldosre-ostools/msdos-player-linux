@@ -435,7 +435,7 @@ static void window_thread(bool text)
 		/* the DOS mouse cursor, drawn by us while the driver shows it */
 		double cfx = 0, cfy = 0;
 		w32_mouse_cursor_fn cf = mouse_cur.load();
-		bool dos_cursor = cf && cf(&cfx, &cfy);
+		bool dos_cursor = cf && cf(&cfx, &cfy) && cfx >= 0 && cfx <= 1 && cfy >= 0 && cfy <= 1;
 		if(dos_cursor == system_cursor || system_cursor_dirty) {
 			/* (hidden anyway while captured) */
 			system_cursor = !dos_cursor;
@@ -489,6 +489,8 @@ static void window_thread(bool text)
 		if(dos_cursor && snap.w > 0 && snap.h > 0) {
 			/* text modes: the driver's default cursor inverts the cell */
 			int cx = (int)(cfx * snap.w), cy = (int)(cfy * snap.h);
+			cx = (cx < 0) ? 0 : (cx >= snap.w) ? snap.w - 1 : cx;
+			cy = (cy < 0) ? 0 : (cy >= snap.h) ? snap.h - 1 : cy;
 			for(int y = cy * 16; y < (cy + 1) * 16 && y < tex_h; y++) {
 				for(int x = cx * 9; x < (cx + 1) * 9 && x < tex_w; x++) {
 					pixels[(size_t)y * tex_w + x] ^= 0x00FFFFFF;

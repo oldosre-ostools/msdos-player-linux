@@ -46,7 +46,7 @@
 #include <psapi.h>
 #endif
 
-#ifdef _DEBUG
+#if defined(_DEBUG) && defined(_MSC_VER)	// (the MSVC debug heap)
 // defining new causes error C2661: 'operator new' : no overloaded function takes 3 arguments
 // so we need to include memory/string/stdexcept before defining new to avoid this error
 #include <memory>

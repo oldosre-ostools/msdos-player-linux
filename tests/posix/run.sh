@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -126,6 +126,10 @@ snd "PC speaker: bit-banged on port 61h from an 8 kHz timer" BANG.COM "" 0.05 0.
 out=$(run "$bin" DMAPAGE.COM)
 check "DMA page registers leave A20 alone" "A20 on, pages ok" "$out"
 
+# XMS through its driver entry (-x), which must not use INT 43h (the font)
+out=$(run "$bin" -x XMS.COM)
+check "XMS driver call, INT 43h left to the font" "XMS 3.00, INT 43h font" "$out"
+
 # Windows is hidden from DOS-extended programs (they look for DPMI first)
 out=$(run "$bin" WINDOWS.COM)
 check "Windows hidden after a DPMI installation check" "WD" "$out"
@@ -144,6 +148,18 @@ if [ ! -f "$work/frame.bmp" ]; then
 	echo "skip window mouse (no graphics window: built without SDL2?)"
 else
 	check "window mouse in mode 13h" "click 160,150 presses 1 at 160,150 releases 1 at 320,50" "$out"
+	# the text window: programs that exit at once (before the window has
+	# drawn) once crashed it, at start-up or in exit()
+	crashes=0
+	for i in 1 2 3 4 5 6; do
+		rc=0; MSDOS_WINDOW=1 SDL_VIDEODRIVER=offscreen timeout 20 "$bin" XMS.COM </dev/null >/dev/null 2>&1 || rc=$?
+		[ $rc -le 1 ] || crashes=$((crashes + 1))
+	done
+	if [ $crashes = 0 ]; then
+		echo "ok   text window: quick programs start and exit cleanly"
+	else
+		echo "FAIL text window: quick programs start and exit cleanly ($crashes of 6 crashed)"; fails=$((fails + 1))
+	fi
 	# font pointers (AX=1130h) lead to the ROM fonts; AX=1121h fonts are drawn
 	out=$(SDL_VIDEODRIVER=offscreen run "$bin" FONT.COM)
 	check "BIOS font pointers (8x8, 8x14, 8x16, INT 1Fh, INT 43h)" "1236 1424 1622 996 1622" "$out"

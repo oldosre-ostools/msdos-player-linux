@@ -4106,9 +4106,7 @@ static void window_closed()
 
 void exit_handler()
 {
-#ifdef _WIN32
 	w32_window_shutdown();
-#endif
 	if(temp_file_created) {
 		MyDeleteFileA(temp_file_path);
 		temp_file_created = false;
@@ -5276,7 +5274,7 @@ int main(int argc, char *argv[], char *envp[])
 		if(!is_win2k_or_later) {
 			SetErrorMode(old_error_mode);
 		}
-#ifdef _DEBUG
+#if defined(_DEBUG) && defined(_MSC_VER)
 		_CrtDumpMemoryLeaks();
 #endif
 		return(EXIT_FAILURE);
@@ -5525,7 +5523,7 @@ int main(int argc, char *argv[], char *envp[])
 		if(!is_win2k_or_later) {
 			SetErrorMode(old_error_mode);
 		}
-#ifdef _DEBUG
+#if defined(_DEBUG) && defined(_MSC_VER)
 		_CrtDumpMemoryLeaks();
 #endif
 		return(retval);
@@ -5761,6 +5759,9 @@ int main(int argc, char *argv[], char *envp[])
 		MyDeleteFileA(temp_file_path);
 		temp_file_created = false;
 	}
+	// close the window now: with exit() other libraries clean up (Mesa's
+	// shader compiler, for one) while it could still be drawing
+	w32_window_shutdown();
 	hardware_finish();
 	
 	if(kbc_buffer != NULL) {
@@ -5780,7 +5781,7 @@ int main(int argc, char *argv[], char *envp[])
 	if(wcWindowTitle[0]) {
 		SetConsoleTitleW(wcWindowTitle);
 	}
-#ifdef _DEBUG
+#if defined(_DEBUG) && defined(_MSC_VER)
 	_CrtDumpMemoryLeaks();
 #endif
 	return(retval);
@@ -6123,11 +6124,15 @@ static void mouse_host_drain()
 // for the window: the DOS mouse cursor, where it is drawn (0..1), if shown
 static int mouse_host_cursor(double *fx, double *fy)
 {
-	if(mouse.hidden != 0) {
+	// (the window asks from its own thread, from before the driver is set up)
+	if(!mouse.enabled || mouse.hidden != 0) {
 		return 0;
 	}
 	int w, h, sx, sy;
 	mouse_geometry(&w, &h, &sx, &sy);
+	if(w <= 0 || h <= 0) {
+		return 0;
+	}
 	int x = max(mouse.min_position.x, min(mouse.max_position.x, mouse.position.x));
 	int y = max(mouse.min_position.y, min(mouse.max_position.y, mouse.position.y));
 	*fx = ((double)(x / sx) + (sx > 2 ? 0.5 : 0.0)) / w;
@@ -25419,7 +25424,7 @@ void msdos_syscall(unsigned num)
 		} else if(num == 0x42) {
 			// dummy interrupt for EMS (int 67h)
 			fprintf(fp_debug_log, "int %02Xh (AX=%04X BX=%04X CX=%04X DX=%04X SI=%04X DI=%04X DS=%04X ES=%04X) %04X:%04X\n", 0x67, CPU_AX, CPU_BX, CPU_CX, CPU_DX, CPU_SI, CPU_DI, CPU_DS, CPU_ES, CPU_CS, CPU_EIP);
-		} else if(num == 0x43) {
+		} else if(num == 0x47) {
 			// dummy interrupt for XMS (call far)
 			fprintf(fp_debug_log, "call XMS (AX=%04X BX=%04X CX=%04X DX=%04X SI=%04X DI=%04X DS=%04X ES=%04X) %04X:%04X\n", CPU_AX, CPU_BX, CPU_CX, CPU_DX, CPU_SI, CPU_DI, CPU_DS, CPU_ES, CPU_CS, CPU_EIP);
 		} else if(num == 0x4c) {
@@ -26375,8 +26380,9 @@ void msdos_syscall(unsigned num)
 		}
 		break;
 #ifdef SUPPORT_XMS
-	case 0x43:
-		// dummy interrupt for XMS (call far)
+	case 0x47:
+		// dummy interrupt for XMS (call far); INT 43h is the BIOS's
+		// graphics font pointer
 		try {
 			switch(CPU_AH) {
 			case 0x00: msdos_call_xms_00h(); break;
@@ -27658,8 +27664,8 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 	}
 #ifdef SUPPORT_XMS
 	if(support_xms) {
-		mem[XMS_TOP + 0x15] = 0xcd;	// int 43h (dummy)
-		mem[XMS_TOP + 0x16] = 0x43;
+		mem[XMS_TOP + 0x15] = 0xcd;	// int 47h (dummy; not 43h, the graphics font pointer)
+		mem[XMS_TOP + 0x16] = 0x47;
 		mem[XMS_TOP + 0x17] = 0xcb;	// retf
 	} else
 #endif

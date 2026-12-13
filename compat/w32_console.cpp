@@ -396,6 +396,11 @@ static void ensure_active(void)
 	dirty = true;
 }
 
+extern "C" void w32_window_shutdown(void)
+{
+	w32_console_shutdown();
+}
+
 void w32_console_shutdown(void)
 {
 #ifdef HAVE_SDL2

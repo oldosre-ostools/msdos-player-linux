@@ -1931,6 +1931,9 @@ void w32_graphics_show(w32_frame_fn fn);
 typedef void (*w32_mouse_event_fn)(int relative, double x, double y, int buttons, int wheel);	/* relative: x, y are window fractions moved */
 typedef int (*w32_mouse_cursor_fn)(double *fx, double *fy);
 void w32_window_set_mouse(w32_mouse_event_fn event, w32_mouse_cursor_fn cursor);
+/* closes the window (and joins its thread) before the program exits, so
+   that nothing is still drawing while libraries clean up */
+void w32_window_shutdown(void);
 FILE *w32_fopen(const char *name, const char *mode);
 int w32_remove(const char *name);
 int w32_rename(const char *from, const char *to);
