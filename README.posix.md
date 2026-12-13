@@ -218,7 +218,8 @@ The wheel reaches INT 33h-unaware programs as cursor keys, as before.
 For tests, `MSDOS_WINDOW_EVENTS="ms:move fx fy;ms:down b;ms:up b;ms:grab;ms:rel dfx dfy"`
 replays pointer events in the window (times in milliseconds since it
 opened, positions and motion as fractions of the window, buttons 1–3;
-`grab` toggles capture).
+`grab` toggles capture), and `ms:key NAME [count]` presses a key in the
+window (an SDL key name: `Down`, `Return`, `Escape`, `5`...).
 
 ## DOS-extended programs and Windows
 

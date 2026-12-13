@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -160,6 +160,11 @@ else
 	else
 		echo "FAIL text window: quick programs start and exit cleanly ($crashes of 6 crashed)"; fails=$((fails + 1))
 	fi
+	# keys pressed in the window (scripted SDL key events) reach INT 16h
+	out=$(MSDOS_WINDOW=1 SDL_VIDEODRIVER=offscreen \
+		MSDOS_WINDOW_EVENTS="800:key 5;900:key Down;1000:key Escape;1100:key Return" \
+		timeout 10 "$bin" KEYS.COM </dev/null 2>/dev/null | tr -d '\r' | tail -1)
+	check "text window keys: digit, arrow, Escape, Enter" "0635 5000 011B 1C0D" "$out"
 	# font pointers (AX=1130h) lead to the ROM fonts; AX=1121h fonts are drawn
 	out=$(SDL_VIDEODRIVER=offscreen run "$bin" FONT.COM)
 	check "BIOS font pointers (8x8, 8x14, 8x16, INT 1Fh, INT 43h)" "1236 1424 1622 996 1622" "$out"

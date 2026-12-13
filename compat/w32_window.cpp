@@ -189,7 +189,7 @@ static void draw_arrow(uint32_t *px, int w, int h, int x0, int y0)
 
 /* testing: MSDOS_WINDOW_EVENTS="ms:move fx fy;ms:down b;ms:up b;..." (times
    from the window opening, b: 1 left, 2 right, 4 middle) */
-struct scripted { uint32_t at; char what; double fx, fy; int b; };
+struct scripted { uint32_t at; char what; double fx, fy; int b; SDL_Scancode sc; };
 static std::vector<scripted> load_script(void)
 {
 	std::vector<scripted> v;
@@ -201,10 +201,22 @@ static std::vector<scripted> load_script(void)
 		size_t b = s.find(';', a);
 		if(b == std::string::npos) b = s.size();
 		std::string item = s.substr(a, b - a);
-		scripted x = {0, 0, 0, 0, 0};
-		char what[16] = "";
+		scripted x = {0, 0, 0, 0, 0, SDL_SCANCODE_UNKNOWN};
+		char what[16] = "", key[32] = "";
 		unsigned at = 0;
 		double p1 = 0, p2 = 0;
+		int count = 1;
+		/* "ms:key NAME [count]": presses a key (an SDL scancode name, such
+		   as Down, Return, Escape, 5) through the window's own key events */
+		if(sscanf(item.c_str(), "%u:key %31s %d", &at, key, &count) >= 2) {
+			x.at = at;
+			x.what = 'k';
+			x.sc = SDL_GetScancodeFromName(key);
+			x.b = count > 0 ? count : 1;
+			if(x.sc != SDL_SCANCODE_UNKNOWN) v.push_back(x);
+			a = b + 1;
+			continue;
+		}
 		int n = sscanf(item.c_str(), "%u:%15s %lf %lf", &at, what, &p1, &p2);
 		if(n >= 2) {
 			x.at = at;
@@ -425,6 +437,21 @@ static void window_thread(bool text)
 		while(script_pos < script.size() && SDL_GetTicks() - t_open >= script[script_pos].at) {
 			const scripted &e = script[script_pos++];
 			if(e.what == 'g') { set_grab(!grabbed); continue; }
+			if(e.what == 'k') {
+				for(int i = 0; i < e.b; i++) {
+					SDL_Event k;
+					memset(&k, 0, sizeof(k));
+					k.key.keysym.scancode = e.sc;
+					k.key.keysym.sym = SDL_GetKeyFromScancode(e.sc);
+					k.type = SDL_KEYDOWN;
+					k.key.state = SDL_PRESSED;
+					SDL_PushEvent(&k);
+					k.type = SDL_KEYUP;
+					k.key.state = SDL_RELEASED;
+					SDL_PushEvent(&k);
+				}
+				continue;
+			}
 			if(e.what == 'r') { mouse_rel_to_dos(e.fx, e.fy); continue; }
 			if(e.what == 'm') { mfx = e.fx; mfy = e.fy; }
 			else if(e.what == 'd') mbuttons |= e.b;

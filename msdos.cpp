@@ -12057,7 +12057,7 @@ void msdos_process_terminate(int psp_seg, int ret, int mem_free)
 	bool switched = (current_process->own_psp != 0 && current_process->own_psp != psp_seg && psp->parent_psp == current_process->own_psp);
 #ifdef ENABLE_DEBUG_OPEN_FILE
 	if(fp_debug_log != NULL) {
-		fprintf(fp_debug_log, "process_terminate\tretval=%d\t%s%s\n", ret, current_process->module_path, switched ? "\t(switched psp)" : ""));
+		fprintf(fp_debug_log, "process_terminate\tretval=%d\t%s%s\n", ret, current_process->module_path, switched ? "\t(switched psp)" : "");
 	}
 #endif
 	if(!switched) {
