@@ -1922,7 +1922,7 @@ void w32_console_set_blink_source(const unsigned char *p, unsigned char mask);
 /* graphics window for VGA graphics modes (SDL2): the frame source renders
    8-bit pixels and a 256-entry ARGB palette, returning 0 when there is no
    graphics frame. Passing NULL returns to the text display. */
-typedef int (*w32_frame_fn)(uint8_t *pixels, int max_w, int max_h, int *w, int *h, uint32_t *palette);
+typedef int (*w32_frame_fn)(uint32_t *pixels, int max_w, int max_h, int *w, int *h);	/* 0xAARRGGBB */
 int w32_graphics_available(void);
 void w32_graphics_show(w32_frame_fn fn);
 /* the pointer over the window: events (position 0..1 over the screen,

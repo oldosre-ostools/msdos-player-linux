@@ -303,8 +303,9 @@ static void window_thread(bool text)
 	int tex_w = 0, tex_h = 0;
 	bool tex_graphics = false;
 	std::vector<uint32_t> pixels;
-	std::vector<uint8_t> indexed(1024 * 768);
-	uint32_t palette[256];
+	/* graphics frames, up to SVGA resolutions */
+	const int frame_max_w = 1280, frame_max_h = 1024;
+	std::vector<uint32_t> frame((size_t)frame_max_w * frame_max_h);
 	con_snapshot snap, last;
 	bool last_blink = false, last_cursor = false, have_last = false;
 	int logical_w = 4 * 160, logical_h = 3 * 160;	/* what mouse coordinates refer to */
@@ -373,7 +374,15 @@ static void window_thread(bool text)
 		SDL_RenderPresent(ren);
 		if(dump) {
 			SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(), tex_w, tex_h, 32, tex_w * 4, SDL_PIXELFORMAT_ARGB8888);
-			if(s) { SDL_SaveBMP(s, dump); SDL_FreeSurface(s); }
+			if(s) {
+				/* whole files only: written aside, then renamed over */
+				std::string tmp = std::string(dump) + ".tmp";
+				if(SDL_SaveBMP(s, tmp.c_str()) == 0) {
+					remove(dump);
+					rename(tmp.c_str(), dump);
+				}
+				SDL_FreeSurface(s);
+			}
 		}
 	};
 
@@ -472,16 +481,26 @@ static void window_thread(bool text)
 		if(!dos_cursor) cfx = cfy = -1;
 		w32_frame_fn fn = frame_src.load();
 		int gw = 0, gh = 0;
-		if(fn && fn(indexed.data(), 1024, 768, &gw, &gh, palette) && gw > 0 && gh > 0) {
+		if(fn && fn(frame.data(), frame_max_w, frame_max_h, &gw, &gh) && gw > 0 && gh > 0) {
 			/* graphics: every frame, the program may change the palette only */
 			if(!tex_graphics || gw != tex_w || gh != tex_h) {
 				set_texture(gw, gh, true);
-				logical_w = 4 * 160;
-				logical_h = 3 * 160;
+				/* 4:3 (5:4 for 1280x1024), at least 640x480; the window grows
+				   for SVGA resolutions while the desktop has room */
+				logical_w = (gw > 640) ? gw : 640;
+				logical_h = (gw * 4 == gh * 5) ? logical_w * 4 / 5 : logical_w * 3 / 4;
 				SDL_RenderSetLogicalSize(ren, logical_w, logical_h);
+				int cw = 0, ch = 0;
+				SDL_GetWindowSize(win, &cw, &ch);
+				SDL_DisplayMode dm;
+				if(logical_w > 640 && (cw < logical_w || ch < logical_h) &&
+				   SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(win), &dm) == 0 &&
+				   logical_w <= dm.w * 9 / 10 && logical_h <= dm.h * 9 / 10 &&
+				   !(SDL_GetWindowFlags(win) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP))) {
+					SDL_SetWindowSize(win, logical_w, logical_h);
+				}
 			}
-			const uint8_t *src = indexed.data();
-			for(size_t i = 0, n = (size_t)gw * gh; i < n; i++) pixels[i] = palette[src[i]];
+			memcpy(pixels.data(), frame.data(), (size_t)gw * gh * sizeof(uint32_t));
 			if(dos_cursor) draw_arrow(pixels.data(), gw, gh, (int)(cfx * gw), (int)(cfy * gh));
 			present();
 			have_last = false;

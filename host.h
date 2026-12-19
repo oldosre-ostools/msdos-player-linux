@@ -14,7 +14,7 @@
 
 #ifdef _WIN32
 extern "C" {
-typedef int (*w32_frame_fn)(uint8_t *pixels, int max_w, int max_h, int *w, int *h, uint32_t *palette);
+typedef int (*w32_frame_fn)(uint32_t *pixels, int max_w, int max_h, int *w, int *h);	/* 0xAARRGGBB */
 int w32_graphics_available(void);
 void w32_graphics_show(w32_frame_fn fn);
 /* the pointer over the window: events (position 0..1 over the screen,

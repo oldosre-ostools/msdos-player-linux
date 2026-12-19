@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys svga; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -130,6 +130,10 @@ check "DMA page registers leave A20 alone" "A20 on, pages ok" "$out"
 out=$(run "$bin" -x XMS.COM)
 check "XMS driver call, INT 43h left to the font" "XMS 3.00, INT 43h font" "$out"
 
+# without MSDOS_SVGA there is no VESA BIOS (and no ET4000 modes)
+out=$(run "$bin" SVGA.COM V)
+check "no SVGA by default: no VESA BIOS" "no VESA BIOS" "$out"
+
 # Windows is hidden from DOS-extended programs (they look for DPMI first)
 out=$(run "$bin" WINDOWS.COM)
 check "Windows hidden after a DPMI installation check" "WD" "$out"
@@ -165,6 +169,27 @@ else
 		MSDOS_WINDOW_EVENTS="800:key 5;900:key Down;1000:key Escape;1100:key Return" \
 		timeout 10 "$bin" KEYS.COM </dev/null 2>/dev/null | tr -d '\r' | tail -1)
 	check "text window keys: digit, arrow, Escape, Enter" "0635 5000 011B 1C0D" "$out"
+	# SVGA (MSDOS_SVGA): ET4000 banks (3CDh), planar banks, the S3's VESA BIOS
+	# (information, banks through AX=4F05h and the window function, scan line
+	# length, 16 bpp, 8-bit DAC); each case's text, then its picture
+	svga_case() {	# chip case expected-text checks...
+		local chip=$1 t=$2 want=$3 size=$4
+		shift 4
+		rm -f "$work/frame.bmp"
+		out=$(MSDOS_SVGA=$chip SDL_VIDEODRIVER=offscreen MSDOS_WINDOW_DUMP="$work/frame.bmp" \
+			run --timeout 8 --keys '<3000>| ' "$bin" SVGA.COM $t)
+		check "SVGA $chip $t: $want" "$want" "$out"
+		if python3 "$here/gfxcheck.py" "$work/frame.bmp" $size "$@"; then
+			echo "ok   SVGA $chip $t: picture"
+		else
+			echo "FAIL SVGA $chip $t: picture"; fails=$((fails + 1))
+		fi
+	}
+	svga_case et4000 E "ok" 1024x768 100,100=FFFFFF 0,0=0000AA 0,64=00AA00 1,0=000000
+	svga_case et4000 P "ok" 1024x768 512,700=FFFFFF 519,700=FFFFFF 511,700=000000 520,700=000000
+	svga_case s3 V "VESA 0200 64 S3 mode 105h 1024x768x8 attr 9F lfb E0000000 lines 2048 2048 1024" 1024x768 1000,700=FFFF55 0,320=FF5555 999,700=000000
+	svga_case s3 H "ok" 640x480 320,240=FF0000 10,10=00FF00 11,10=000000
+	svga_case s3 D "DAC 8" 640x480 0,0=123456 1,0=000000
 	# font pointers (AX=1130h) lead to the ROM fonts; AX=1121h fonts are drawn
 	out=$(SDL_VIDEODRIVER=offscreen run "$bin" FONT.COM)
 	check "BIOS font pointers (8x8, 8x14, 8x16, INT 1Fh, INT 43h)" "1236 1424 1622 996 1622" "$out"

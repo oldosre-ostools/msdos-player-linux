@@ -851,6 +851,8 @@ UINT32 UMB_TOP = EMS_TOP; // EMS is disabled
 #define VGA_FONT_8X14	(VGA_FONT_TOP + 0x0800)
 #define VGA_FONT_8X16	(VGA_FONT_TOP + 0x1600)
 #define VGA_FONT_ALT	(VGA_FONT_TOP + 0x2600)
+// the VESA BIOS's ROM data (S3): OEM strings, mode list, window function
+#define VGA_VBE_TOP	(VGA_FONT_TOP + 0x2700)
 #define UMB_END		VGA_FONT_TOP
 #define SHADOW_BUF_TOP	0xf8000
 // text VRAM size: 80x25x2 = 4000 = 0fa0h

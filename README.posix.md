@@ -93,6 +93,40 @@ ends at A0000h (640 KB) as on a PC, because A0000h-AFFFFh is video memory.
 Without them, or with `MSDOS_GRAPHICS=0`, graphics mode sets are ignored
 and conventional memory reaches up to B8000h (736 KB) as before.
 
+## SVGA (optional)
+
+`MSDOS_SVGA` adds a Super VGA to the VGA (default: none, a plain VGA):
+
+* `MSDOS_SVGA=et4000`: a Tseng Labs ET4000 with 1 MB. Its BIOS modes are
+  set with INT 10h AH=00h: 29h (800x600x16), 2Dh (640x350x256), 2Eh
+  (640x480x256), 2Fh (640x400x256), 30h (800x600x256), 37h (1024x768x16)
+  and 38h (1024x768x256). Video memory is banked through the segment select
+  register at 3CDh (separate read and write banks), the extended CRTC
+  registers 30h-3Fh hold the display start and offset extensions, and the
+  key at 3BFh/3D8h is accepted. There is no VESA BIOS, as on most real
+  ET4000 cards (programs that want one used a TSR such as UniVBE).
+* `MSDOS_SVGA=s3`: an S3 Trio64 with 4 MB and a VESA BIOS (VBE 2.0):
+  controller and mode information, mode set, the window (AX=4F05h and the
+  window function the mode information points to), logical scan line
+  length, display start (page flipping, scrolling), the 8-bit DAC and
+  palette functions. The modes are the VESA ones (100h-107h at 256 and 16
+  colours, 10Dh-11Bh at 15, 16 and 32 bits per pixel), S3's own OEM numbers
+  (201h-208h, as programs written for S3 cards use them) and a few lower
+  resolutions for games (150h-156h: 320x200, 320x240, 400x300, 512x384).
+  The linear frame buffer is at E0000000h (VBE 2.0 programs and DOS
+  extenders map it), banks also go through CRTC 35h/51h/6Ah, and the chip
+  answers S3's identification (CRTC 2Dh-30h, unlocked with 38h/39h).
+  `msdos_i286` and `msdos_i86`-class builds have no 32-bit addresses, so no
+  linear frame buffer there.
+
+`MSDOS_SVGA_MEM` sets the video memory in KB (512 to 4096; the ET4000 has up
+to 1 MB); modes that do not fit are not offered. The window grows for the
+higher resolutions while the desktop has room (up to 1280x1024).
+
+Tested with Moraff's World (its 800x600x16, 1024x768x16 and 1024x768x256
+modes on the ET4000, 1024x768x256 with its S3 choices) and FastDoom's VESA
+builds, banked and with the linear frame buffer, from 320x200 to 1280x1024.
+
 ## Sound
 
 A Sound Blaster 16 with OPL3 FM is built in, and on POSIX the PC speaker
@@ -237,7 +271,8 @@ programs that see Windows pick Windows-only code paths (Quake's
 * Embedding a program into the executable (`-c`).
 * MIDI (MPU-401), Gravis Ultrasound; Sound Blaster recording.
 * Windows programs inside the emulator itself: they run on the host (above).
-* SVGA/VESA modes; graphics in the terminal itself.
+* Graphics in the terminal itself; SVGA text modes (132 columns); the S3's
+  accelerator (its 2D engine) and hardware cursor.
 
 ## Tests
 

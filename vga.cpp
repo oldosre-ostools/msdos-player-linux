@@ -20,12 +20,326 @@ extern uint8_t vga_ctrl;
 
 uint32_t vga_win_lo = 0, vga_win_size = 0;
 
-static uint8_t vram[4][0x10000];
+// video memory: one buffer, interleaved by plane (byte = offset * 4 + plane),
+// as on the SVGA chips, so that in their 256-colour and direct-colour modes
+// CPU addresses are simply linear; 256 KB on a VGA, up to 4 MB with SVGA
+#define VRAM_MAX	0x400000
+static uint8_t vram_buf[VRAM_MAX];
+static uint32_t vram_mask = 0x3ffff;	// size - 1
+#define VP(p, off)	vram_buf[((((uint32_t)(off)) << 2) | (p)) & vram_mask]
 static uint8_t latch[4];
 static int cur_mode = 3;
-static int model = 0;		// of cur_mode: 0 text, 1 CGA, 2 planar, 3 packed
+// of cur_mode: 0 text, 1 CGA, 2 planar, 3 packed (VGA chain-4), and the SVGA
+// ones: 4 packed 8 bpp (linear), 5 planar 16 colours (planes over 64 KB),
+// 6 direct colour (15, 16, 32 bpp)
+static int model = 0;
 static const vga_mode_regs *cur_regs = NULL;
 static vga_bios_mode bios;
+
+// ---------------------------------------------------------------------------
+// SVGA: ET4000 and S3 Trio64
+// ---------------------------------------------------------------------------
+
+int vga_svga = SVGA_NONE;
+uint32_t vga_vram_size = 0x40000;
+uint32_t vga_lfb_base = 0, vga_lfb_size = 0;
+bool vga_dac_8bit = false;
+
+static uint8_t crtc_ext[256];		// CRTC 19h-FFh (the rest: crtc_regs)
+static uint8_t et_segment = 0;		// ET4000 3CDh: read bank << 4 | write bank
+static uint8_t et_key_3bf = 0, et_key_3d8 = 0;
+static int s3_bank = 0;
+static const vga_vbe_mode *svga_cur = NULL;
+
+static const vga_vbe_mode svga_modes[] = {
+	// Tseng ET4000 BIOS modes (INT 10h AH=00h)
+	{0x29,  800,  600, 4, SVGA_ET4000},
+	{0x2d,  640,  350, 8, SVGA_ET4000},
+	{0x2e,  640,  480, 8, SVGA_ET4000},
+	{0x2f,  640,  400, 8, SVGA_ET4000},
+	{0x30,  800,  600, 8, SVGA_ET4000},
+	{0x37, 1024,  768, 4, SVGA_ET4000},
+	{0x38, 1024,  768, 8, SVGA_ET4000},
+	// S3 Trio64 VESA modes
+	{0x100,  640,  400,  8, SVGA_S3},
+	{0x101,  640,  480,  8, SVGA_S3},
+	{0x102,  800,  600,  4, SVGA_S3},
+	{0x103,  800,  600,  8, SVGA_S3},
+	{0x104, 1024,  768,  4, SVGA_S3},
+	{0x105, 1024,  768,  8, SVGA_S3},
+	{0x106, 1280, 1024,  4, SVGA_S3},
+	{0x107, 1280, 1024,  8, SVGA_S3},
+	{0x10d,  320,  200, 15, SVGA_S3},
+	{0x10e,  320,  200, 16, SVGA_S3},
+	{0x10f,  320,  200, 32, SVGA_S3},
+	{0x110,  640,  480, 15, SVGA_S3},
+	{0x111,  640,  480, 16, SVGA_S3},
+	{0x112,  640,  480, 32, SVGA_S3},
+	{0x113,  800,  600, 15, SVGA_S3},
+	{0x114,  800,  600, 16, SVGA_S3},
+	{0x115,  800,  600, 32, SVGA_S3},
+	{0x116, 1024,  768, 15, SVGA_S3},
+	{0x117, 1024,  768, 16, SVGA_S3},
+	{0x118, 1024,  768, 32, SVGA_S3},
+	{0x119, 1280, 1024, 15, SVGA_S3},
+	{0x11a, 1280, 1024, 16, SVGA_S3},
+	{0x11b, 1280, 1024, 32, SVGA_S3},
+	// S3's own OEM numbers (Trio64 BIOS), which programs written for S3
+	// cards use with AX=4F02h (Moraff's games, for one)
+	{0x201,  640,  480,  8, SVGA_S3},
+	{0x202,  800,  600,  4, SVGA_S3},
+	{0x203,  800,  600,  8, SVGA_S3},
+	{0x204, 1024,  768,  4, SVGA_S3},
+	{0x205, 1024,  768,  8, SVGA_S3},
+	{0x206, 1280,  960,  4, SVGA_S3},
+	{0x207, 1152,  864,  8, SVGA_S3},
+	{0x208, 1280, 1024,  4, SVGA_S3},
+	// OEM modes, as later S3 BIOSes and UniVBE offer them (low resolutions
+	// for games)
+	{0x150,  320,  200,  8, SVGA_S3},
+	{0x151,  320,  240,  8, SVGA_S3},
+	{0x152,  400,  300,  8, SVGA_S3},
+	{0x153,  512,  384,  8, SVGA_S3},
+	{0x154,  320,  240, 16, SVGA_S3},
+	{0x155,  400,  300, 16, SVGA_S3},
+	{0x156,  512,  384, 16, SVGA_S3},
+};
+
+static inline int svga_bytes_per_pixel(const vga_vbe_mode *m)
+{
+	return (m->bpp == 32) ? 4 : (m->bpp >= 15) ? 2 : 1;
+}
+
+static inline int svga_default_pitch(const vga_vbe_mode *m)
+{
+	return (m->bpp == 4) ? m->width / 8 : m->width * svga_bytes_per_pixel(m);
+}
+
+static bool svga_fits(const vga_vbe_mode *m)
+{
+	// planar: four planes of (pitch x height)
+	uint32_t need = (uint32_t)svga_default_pitch(m) * m->height * ((m->bpp == 4) ? 4 : 1);
+	return need <= vga_vram_size;
+}
+
+const vga_vbe_mode *vga_svga_find(int number)
+{
+	for(const vga_vbe_mode &m : svga_modes) {
+		if(m.number == number && m.chip == vga_svga && svga_fits(&m)) {
+			return &m;
+		}
+	}
+	return NULL;
+}
+
+const vga_vbe_mode *vga_svga_mode_list(int *count)
+{
+	*count = (int)(sizeof(svga_modes) / sizeof(svga_modes[0]));
+	return svga_modes;
+}
+
+const vga_vbe_mode *vga_svga_current()
+{
+	return svga_cur;
+}
+
+void vga_svga_init(const char *chip, int mem_kb, bool lfb)
+{
+	vga_svga = SVGA_NONE;
+	vga_vram_size = 0x40000;
+	if(chip != NULL && (strcmp(chip, "et4000") == 0 || strcmp(chip, "tseng") == 0)) {
+		vga_svga = SVGA_ET4000;
+		vga_vram_size = 0x100000;		// 1 MB: up to 1024x768x256
+	} else if(chip != NULL && (strcmp(chip, "s3") == 0 || strcmp(chip, "vesa") == 0 || strcmp(chip, "vbe") == 0)) {
+		vga_svga = SVGA_S3;
+		vga_vram_size = 0x400000;		// 4 MB: up to 1280x1024x32 (most of it)
+	}
+	if(vga_svga != SVGA_NONE && mem_kb > 0) {
+		// a power of two, 512 KB to 4 MB (the ET4000 addresses 1 MB)
+		uint32_t size = 0x80000;
+		while(size < (uint32_t)mem_kb * 1024 && size < VRAM_MAX) {
+			size <<= 1;
+		}
+		if(vga_svga == SVGA_ET4000 && size > 0x100000) {
+			size = 0x100000;
+		}
+		vga_vram_size = size;
+	}
+	vram_mask = vga_vram_size - 1;
+	memset(vram_buf, 0, sizeof(vram_buf));
+	memset(crtc_ext, 0, sizeof(crtc_ext));
+	if(vga_svga == SVGA_S3) {
+		// chip ID (Trio64), memory size, linear frame buffer address
+		crtc_ext[0x2d] = 0x88;
+		crtc_ext[0x2e] = 0x11;
+		crtc_ext[0x2f] = 0x00;
+		crtc_ext[0x30] = 0xe1;
+		crtc_ext[0x36] = 0x0e | ((vga_vram_size >= 0x400000) ? 0x00 : (vga_vram_size >= 0x200000) ? 0x80 : (vga_vram_size >= 0x100000) ? 0xc0 : 0xe0);
+		crtc_ext[0x59] = (VGA_LFB_BASE >> 24) & 0xff;
+		crtc_ext[0x5a] = (VGA_LFB_BASE >> 16) & 0xff;
+		if(lfb) {
+			vga_lfb_base = VGA_LFB_BASE;
+			vga_lfb_size = vga_vram_size;
+		}
+	} else if(vga_svga == SVGA_ET4000) {
+		crtc_ext[0x37] = (vga_vram_size >= 0x100000) ? 0x0f : 0x0b;	// memory configuration
+	}
+}
+
+// the 64 KB bank the A0000h window shows, as an offset (planar: per plane)
+static inline uint32_t svga_bank_base(bool write)
+{
+	if(vga_svga == SVGA_ET4000) {
+		return (uint32_t)((write ? et_segment : (et_segment >> 4)) & 0x0f) << 16;
+	} else if(vga_svga == SVGA_S3) {
+		return (uint32_t)s3_bank << 16;
+	}
+	return 0;
+}
+
+int vga_svga_bank()
+{
+	return s3_bank;
+}
+
+void vga_svga_set_bank(int bank)
+{
+	s3_bank = bank & 0x3f;
+	crtc_ext[0x6a] = (uint8_t)s3_bank;
+	crtc_ext[0x35] = (crtc_ext[0x35] & 0xf0) | (s3_bank & 0x0f);
+	crtc_ext[0x51] = (crtc_ext[0x51] & 0xf3) | ((s3_bank >> 2) & 0x0c);
+}
+
+// display start and pitch, from the CRTC with the chips' extension bits
+uint32_t vga_svga_start()
+{
+	uint32_t raw = ((uint32_t)crtc_regs[0x0c] << 8) | crtc_regs[0x0d];
+	if(vga_svga == SVGA_ET4000) {
+		raw |= (uint32_t)(crtc_ext[0x33] & 0x03) << 16;
+	} else if(vga_svga == SVGA_S3) {
+		if(crtc_ext[0x69] & 0x1f) {
+			raw |= (uint32_t)(crtc_ext[0x69] & 0x1f) << 16;	// Trio64
+		} else {
+			raw |= ((uint32_t)(crtc_ext[0x31] >> 4) & 0x03) << 16;
+			raw |= ((uint32_t)crtc_ext[0x51] & 0x03) << 18;
+		}
+	}
+	return (model == 5) ? raw : raw * 4;
+}
+
+void vga_svga_set_start(uint32_t bytes)
+{
+	uint32_t raw = (model == 5) ? bytes : bytes / 4;
+	crtc_regs[0x0c] = (raw >> 8) & 0xff;
+	crtc_regs[0x0d] = raw & 0xff;
+	if(vga_svga == SVGA_ET4000) {
+		crtc_ext[0x33] = (crtc_ext[0x33] & 0xfc) | ((raw >> 16) & 0x03);
+	} else if(vga_svga == SVGA_S3) {
+		crtc_ext[0x69] = (raw >> 16) & 0x1f;
+		crtc_ext[0x31] = (crtc_ext[0x31] & 0xcf) | (((raw >> 16) & 0x03) << 4);
+		crtc_ext[0x51] = (crtc_ext[0x51] & 0xfc) | ((raw >> 18) & 0x03);
+	}
+}
+
+int vga_svga_pitch()
+{
+	uint32_t raw = crtc_regs[0x13];
+	if(vga_svga == SVGA_ET4000) {
+		raw |= (uint32_t)(crtc_ext[0x3f] & 0x80) << 1;
+	} else if(vga_svga == SVGA_S3) {
+		if(crtc_ext[0x51] & 0x30) {
+			raw |= (uint32_t)(crtc_ext[0x51] & 0x30) << 4;
+		} else {
+			raw |= (uint32_t)(crtc_ext[0x43] & 0x04) << 6;
+		}
+	}
+	return (int)((model == 5) ? raw * 2 : raw * 8);
+}
+
+void vga_svga_set_pitch(int bytes)
+{
+	uint32_t raw = (model == 5) ? (bytes + 1) / 2 : (bytes + 7) / 8;
+	crtc_regs[0x13] = raw & 0xff;
+	if(vga_svga == SVGA_ET4000) {
+		crtc_ext[0x3f] = (crtc_ext[0x3f] & 0x7f) | ((raw >> 1) & 0x80);
+	} else if(vga_svga == SVGA_S3) {
+		crtc_ext[0x51] = (crtc_ext[0x51] & 0xcf) | ((raw >> 4) & 0x30);
+		crtc_ext[0x43] &= ~0x04;
+	}
+}
+
+uint8_t vga_crtc_ext_read(uint8_t index)
+{
+	if(vga_svga == SVGA_NONE) {
+		return 0xff;
+	}
+	return crtc_ext[index];
+}
+
+void vga_crtc_ext_write(uint8_t index, uint8_t data)
+{
+	if(vga_svga == SVGA_S3) {
+		if(index == 0x38 || index == 0x39) {
+			crtc_ext[index] = data;		// the locks
+			return;
+		}
+		if(index >= 0x2d && index <= 0x30) {
+			return;				// chip ID: read only
+		}
+		if(index == 0x36) {
+			return;				// memory size straps
+		}
+		// S3 VGA registers (30h-3Fh) need CR38 = 48h, system and extended
+		// registers (40h up) CR39 = A0h or A5h
+		if(index >= 0x30 && index <= 0x3f && crtc_ext[0x38] != 0x48) {
+			return;
+		}
+		if(index >= 0x40 && (crtc_ext[0x39] & 0xf0) != 0xa0) {
+			return;
+		}
+		crtc_ext[index] = data;
+		if(index == 0x35 || index == 0x51) {
+			s3_bank = (crtc_ext[0x35] & 0x0f) | ((crtc_ext[0x51] & 0x0c) << 2);
+		} else if(index == 0x6a) {
+			s3_bank = data & 0x3f;
+		}
+	} else if(vga_svga == SVGA_ET4000) {
+		// (the extended registers need the key on a real card; programs set
+		// it first, and some read them back without it)
+		crtc_ext[index] = data;
+	}
+}
+
+uint8_t vga_et4000_segment_read()
+{
+	return (vga_svga == SVGA_ET4000) ? et_segment : 0xff;
+}
+
+void vga_et4000_segment_write(uint8_t data)
+{
+	if(vga_svga == SVGA_ET4000) {
+		et_segment = data;
+	}
+}
+
+void vga_et4000_key_write(uint16_t port, uint8_t data)
+{
+	if(port == 0x3bf) {
+		et_key_3bf = data;
+	} else {
+		et_key_3d8 = data;
+	}
+}
+
+uint8_t vga_lfb_read(uint32_t addr)
+{
+	return vram_buf[(addr - vga_lfb_base) & vram_mask];
+}
+
+void vga_lfb_write(uint32_t addr, uint8_t data)
+{
+	vram_buf[(addr - vga_lfb_base) & vram_mask] = data;
+}
 
 static const vga_mode_regs *find_mode(int mode)
 {
@@ -40,6 +354,9 @@ static const vga_mode_regs *find_mode(int mode)
 bool vga_is_graphics_mode(int mode)
 {
 	const vga_mode_regs *m = find_mode(mode);
+	if(m == NULL && vga_svga == SVGA_ET4000 && mode < 0x80) {
+		return vga_svga_find(mode) != NULL;	// the ET4000 BIOS modes
+	}
 	return m != NULL && m->model != 0;
 }
 
@@ -67,7 +384,7 @@ static void load_regs(const vga_mode_regs *m, bool load_dac)
 
 void vga_init()
 {
-	memset(vram, 0, sizeof(vram));
+	memset(vram_buf, 0, vram_mask + 1);
 	cur_mode = 3;
 	model = 0;
 	cur_regs = find_mode(3);
@@ -90,19 +407,77 @@ void vga_regs_changed()
 	}
 }
 
+bool vga_svga_set_mode(const vga_vbe_mode *v, bool clear, bool lfb)
+{
+	(void)lfb;	// the linear frame buffer is always there (S3)
+	if(v == NULL || v->chip != vga_svga || !svga_fits(v)) {
+		return false;
+	}
+	// the registers of mode 12h (16 colours) or 13h, with the SVGA geometry
+	const vga_mode_regs *base = find_mode((v->bpp == 4) ? 0x12 : 0x13);
+	cur_mode = v->number;
+	model = (v->bpp == 4) ? 5 : (v->bpp == 8) ? 4 : 6;
+	cur_regs = base;
+	svga_cur = v;
+	load_regs(base, true);
+	memset(latch, 0, sizeof(latch));
+	vga_dac_8bit = false;
+	et_segment = 0;
+	vga_svga_set_bank(0);
+	crtc_ext[0x31] &= 0xcf;
+	crtc_ext[0x33] &= 0xfc;
+	crtc_ext[0x69] = 0;
+	crtc_ext[0x51] &= 0xfc;
+	uint8_t *cr = crtc_regs;
+	cr[0x01] = (uint8_t)(v->width / 8 - 1);
+	int vde = v->height * ((v->height <= 240) ? 2 : 1) - 1;
+	cr[0x12] = vde & 0xff;
+	cr[0x07] = (cr[0x07] & ~0x42) | ((vde >> 7) & 0x02) | ((vde >> 3) & 0x40);
+	if(vga_svga == SVGA_ET4000) {
+		crtc_ext[0x35] = (crtc_ext[0x35] & ~0x02) | ((vde >> 9) & 0x02);
+	} else {
+		crtc_ext[0x5e] = (crtc_ext[0x5e] & ~0x02) | ((vde >> 9) & 0x02);
+	}
+	cr[0x09] = (cr[0x09] & 0xe0) | ((v->height <= 240) ? 0x01 : 0x00);	// low resolutions: doubled lines
+	if(v->bpp != 4) {
+		cr[0x09] &= 0x7f;
+	}
+	vga_svga_set_start(0);
+	vga_svga_set_pitch(svga_default_pitch(v));
+	if(clear) {
+		memset(vram_buf, 0, vga_vram_size);
+	}
+	bios.width = v->width;
+	bios.height = v->height;
+	bios.char_height = (v->height >= 400) ? 16 : (v->height >= 350) ? 14 : 8;
+	bios.cols = v->width / 8;
+	bios.rows = v->height / bios.char_height;
+	uint32_t page = (uint32_t)svga_default_pitch(v) * v->height;
+	bios.page_size = (page > 0xffff) ? 0 : (int)page;
+	bios.pages = 1;
+	vga_regs_changed();
+	return true;
+}
+
 bool vga_set_mode(int mode, bool clear)
 {
 	const vga_mode_regs *m = find_mode(mode);
+	if(m == NULL && vga_svga == SVGA_ET4000 && mode < 0x80) {
+		return vga_svga_set_mode(vga_svga_find(mode), clear, false);
+	}
 	if(m == NULL || m->model == 0) {
 		return false;
 	}
+	svga_cur = NULL;
+	vga_dac_8bit = false;
+	et_segment = 0;
 	cur_mode = mode;
 	model = m->model;
 	cur_regs = m;
 	load_regs(m, true);
 	memset(latch, 0, sizeof(latch));
 	if(clear) {
-		memset(vram, 0, sizeof(vram));
+		memset(vram_buf, 0, vram_mask + 1);
 		if(model == 1) {
 			memset(mem + 0xb8000, 0, 0x8000);
 		}
@@ -132,6 +507,8 @@ bool vga_set_mode(int mode, bool clear)
 
 void vga_set_text()
 {
+	svga_cur = NULL;
+	vga_dac_8bit = false;
 	if(model != 0) {
 		cur_mode = 3;
 		model = 0;
@@ -178,10 +555,18 @@ static inline uint8_t ror8(uint8_t v, int n)
 uint8_t vga_mem_read(uint32_t addr)
 {
 	uint32_t o = addr - vga_win_lo;
+	if(model == 4 || model == 6) {
+		// SVGA packed and direct colour: linear through the read bank
+		return vram_buf[(svga_bank_base(false) + (o & 0xffff)) & vram_mask];
+	}
 	uint8_t seq4 = vga_seq_regs[4];
 	uint32_t off;
 	int plane;
-	if(seq4 & 0x08) {
+	if(model == 5) {
+		// SVGA 16 colours: the planes, 64 KB banks of each
+		plane = vga_gfx_regs[4] & 3;
+		off = svga_bank_base(false) + (o & 0xffff);
+	} else if(seq4 & 0x08) {
 		// chain-4: address bits 0-1 select the plane
 		plane = o & 3;
 		off = o & 0xfffc;
@@ -194,7 +579,7 @@ uint8_t vga_mem_read(uint32_t addr)
 		off = o & 0xffff;
 	}
 	for(int p = 0; p < 4; p++) {
-		latch[p] = vram[p][off];
+		latch[p] = VP(p, off);
 	}
 	if(vga_gfx_regs[5] & 0x08) {
 		// read mode 1: color compare
@@ -213,10 +598,16 @@ uint8_t vga_mem_read(uint32_t addr)
 void vga_mem_write(uint32_t addr, uint8_t data)
 {
 	uint32_t o = addr - vga_win_lo;
+	if(model == 4 || model == 6) {
+		vram_buf[(svga_bank_base(true) + (o & 0xffff)) & vram_mask] = data;
+		return;
+	}
 	uint8_t seq4 = vga_seq_regs[4];
 	uint8_t enable = vga_seq_regs[2] & 0x0f;
 	uint32_t off;
-	if(seq4 & 0x08) {
+	if(model == 5) {
+		off = svga_bank_base(true) + (o & 0xffff);
+	} else if(seq4 & 0x08) {
 		enable &= 1 << (o & 3);
 		off = o & 0xfffc;
 	} else if(!(seq4 & 0x04)) {
@@ -243,7 +634,7 @@ void vga_mem_write(uint32_t addr, uint8_t data)
 			v = alu(v, latch[p], op);
 			break;
 		case 1:
-			vram[p][off] = latch[p];
+			VP(p, off) = latch[p];
 			continue;
 		case 2:
 			v = alu((data & (1 << p)) ? 0xff : 0x00, latch[p], op);
@@ -253,7 +644,7 @@ void vga_mem_write(uint32_t addr, uint8_t data)
 			mask = bm & rot;
 			break;
 		}
-		vram[p][off] = (v & mask) | (latch[p] & ~mask);
+		VP(p, off) = (v & mask) | (latch[p] & ~mask);
 	}
 }
 
@@ -263,6 +654,9 @@ void vga_mem_write(uint32_t addr, uint8_t data)
 
 static uint32_t dac_argb(int i)
 {
+	if(vga_dac_8bit) {
+		return 0xff000000u | ((uint32_t)vga_dac_regs[i * 3] << 16) | ((uint32_t)vga_dac_regs[i * 3 + 1] << 8) | vga_dac_regs[i * 3 + 2];
+	}
 	uint8_t r = vga_dac_regs[i * 3 + 0] & 0x3f;
 	uint8_t g = vga_dac_regs[i * 3 + 1] & 0x3f;
 	uint8_t b = vga_dac_regs[i * 3 + 2] & 0x3f;
@@ -283,7 +677,7 @@ static inline uint8_t attr_color(uint8_t pix)
 	return (idx | ((ac[0x14] & 0x0c) << 4)) & vga_pixel_mask;
 }
 
-static int render_cga(uint8_t *px, int max_w, int max_h, int *w, int *h)
+static int render_cga(uint32_t *px, int max_w, int max_h, int *w, int *h, const uint32_t *pal)
 {
 	// CGA layout: even lines at B8000h, odd lines at BA000h, 80 bytes each
 	bool hires = (cur_mode == 6);
@@ -293,7 +687,7 @@ static int render_cga(uint8_t *px, int max_w, int max_h, int *w, int *h)
 	}
 	for(int y = 0; y < H; y++) {
 		const uint8_t *line = mem + 0xb8000 + (y & 1) * 0x2000 + (y >> 1) * 80;
-		uint8_t *d = px + y * W;
+		uint32_t *d = px + y * W;
 		for(int x = 0; x < W; x++) {
 			uint8_t pix;
 			if(hires) {
@@ -301,7 +695,7 @@ static int render_cga(uint8_t *px, int max_w, int max_h, int *w, int *h)
 			} else {
 				pix = (line[x >> 2] >> ((3 - (x & 3)) * 2)) & 3;
 			}
-			d[x] = attr_color(pix);
+			d[x] = pal[attr_color(pix)];
 		}
 	}
 	*w = W;
@@ -309,16 +703,75 @@ static int render_cga(uint8_t *px, int max_w, int max_h, int *w, int *h)
 	return 1;
 }
 
-int vga_render(uint8_t *px, int max_w, int max_h, int *w, int *h, uint32_t *palette)
+// SVGA modes: the mode's resolution, with the display start and pitch the
+// program set (scrolling, page flipping, VBE 4F06h/4F07h)
+static int render_svga(uint32_t *px, int max_w, int max_h, int *w, int *h, const uint32_t *pal)
+{
+	int W = svga_cur->width, H = svga_cur->height;
+	if(W > max_w || H > max_h) {
+		return 0;
+	}
+	uint32_t start = vga_svga_start();
+	uint32_t pitch = (uint32_t)vga_svga_pitch();
+	for(int y = 0; y < H; y++) {
+		uint32_t *d = px + (size_t)y * W;
+		uint32_t line = start + (uint32_t)y * pitch;
+		if(model == 4) {
+			for(int x = 0; x < W; x++) {
+				d[x] = pal[vram_buf[(line + x) & vram_mask] & vga_pixel_mask];
+			}
+		} else if(model == 5) {
+			for(int x = 0; x < W; x += 8) {
+				uint32_t a = line + (x >> 3);
+				uint8_t p0 = VP(0, a), p1 = VP(1, a), p2 = VP(2, a), p3 = VP(3, a);
+				for(int b = 7, i = 0; b >= 0 && x + i < W; b--, i++) {
+					uint8_t pix = ((p0 >> b) & 1) | (((p1 >> b) & 1) << 1) | (((p2 >> b) & 1) << 2) | (((p3 >> b) & 1) << 3);
+					d[x + i] = pal[attr_color(pix)];
+				}
+			}
+		} else if(svga_cur->bpp == 32) {
+			for(int x = 0; x < W; x++) {
+				uint32_t a = line + x * 4;
+				d[x] = 0xff000000u | ((uint32_t)vram_buf[(a + 2) & vram_mask] << 16) | ((uint32_t)vram_buf[(a + 1) & vram_mask] << 8) | vram_buf[a & vram_mask];
+			}
+		} else {
+			bool rgb565 = (svga_cur->bpp == 16);
+			for(int x = 0; x < W; x++) {
+				uint32_t a = line + x * 2;
+				uint32_t v = vram_buf[a & vram_mask] | ((uint32_t)vram_buf[(a + 1) & vram_mask] << 8);
+				uint32_t r, g, b;
+				if(rgb565) {
+					r = (v >> 11) & 0x1f; g = (v >> 5) & 0x3f; b = v & 0x1f;
+					g = (g << 2) | (g >> 4);
+				} else {
+					r = (v >> 10) & 0x1f; g = (v >> 5) & 0x1f; b = v & 0x1f;
+					g = (g << 3) | (g >> 2);
+				}
+				r = (r << 3) | (r >> 2);
+				b = (b << 3) | (b >> 2);
+				d[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+			}
+		}
+	}
+	*w = W;
+	*h = H;
+	return 1;
+}
+
+int vga_render(uint32_t *px, int max_w, int max_h, int *w, int *h)
 {
 	if(model == 0) {
 		return 0;
 	}
+	uint32_t pal[256];
 	for(int i = 0; i < 256; i++) {
-		palette[i] = dac_argb(i);
+		pal[i] = dac_argb(i);
 	}
 	if(model == 1) {
-		return render_cga(px, max_w, max_h, w, h);
+		return render_cga(px, max_w, max_h, w, h, pal);
+	}
+	if(model >= 4 && svga_cur != NULL) {
+		return render_svga(px, max_w, max_h, w, h, pal);
 	}
 	const uint8_t *cr = crtc_regs;
 	int chars = cr[1] + 1;
@@ -351,7 +804,7 @@ int vga_render(uint8_t *px, int max_w, int max_h, int *w, int *h, uint32_t *pale
 				pan = 0;	// the split screen is not panned
 			}
 		}
-		uint8_t *d = px + y * W;
+		uint32_t *d = px + y * W;
 		int x = -pan;
 		for(int c = 0; x < W; c++) {
 			uint32_t a = ma + c;
@@ -364,15 +817,15 @@ int vga_render(uint8_t *px, int max_w, int max_h, int *w, int *h, uint32_t *pale
 			if(eight_bit) {
 				for(int p = 0; p < 4; p++, x++) {
 					if(x >= 0 && x < W) {
-						d[x] = vram[p][a] & vga_pixel_mask;
+						d[x] = pal[VP(p, a) & vga_pixel_mask];
 					}
 				}
 			} else {
-				uint8_t p0 = vram[0][a], p1 = vram[1][a], p2 = vram[2][a], p3 = vram[3][a];
+				uint8_t p0 = VP(0, a), p1 = VP(1, a), p2 = VP(2, a), p3 = VP(3, a);
 				for(int b = 7; b >= 0; b--, x++) {
 					if(x >= 0 && x < W) {
 						uint8_t pix = ((p0 >> b) & 1) | (((p1 >> b) & 1) << 1) | (((p2 >> b) & 1) << 2) | (((p3 >> b) & 1) << 3);
-						d[x] = attr_color(pix);
+						d[x] = pal[attr_color(pix)];
 					}
 				}
 			}
@@ -415,7 +868,16 @@ uint8_t vga_input_status1(unsigned long long pit_ticks)
 
 static inline uint32_t planar_offset(int x, int y, int page)
 {
+	if(model == 5) {
+		return vga_svga_start() + (uint32_t)y * vga_svga_pitch() + (x >> 3);
+	}
 	return (uint32_t)(page * bios.page_size + y * (bios.width / 8) + (x >> 3)) & 0xffff;
+}
+
+// SVGA packed: the byte (or first byte) of a pixel
+static inline uint32_t packed_offset(int x, int y)
+{
+	return (vga_svga_start() + (uint32_t)y * vga_svga_pitch() + (uint32_t)x * svga_bytes_per_pixel(svga_cur)) & vram_mask;
 }
 
 void vga_put_pixel(int x, int y, uint8_t color, int page)
@@ -444,16 +906,24 @@ void vga_put_pixel(int x, int y, uint8_t color, int page)
 		}
 	} else if(model == 3) {
 		uint32_t o = (uint32_t)(y * bios.width + x);
-		vram[o & 3][o & 0xfffc] = color;
+		VP(o & 3, o & 0xfffc) = color;
+	} else if(model == 4) {
+		vram_buf[packed_offset(x, y)] = color;
+	} else if(model == 6) {
+		// direct colour: the colour value as the low byte(s)
+		uint32_t o = packed_offset(x, y);
+		for(int i = 0; i < svga_bytes_per_pixel(svga_cur); i++) {
+			vram_buf[(o + i) & vram_mask] = i ? 0 : color;
+		}
 	} else {
 		uint32_t off = planar_offset(x, y, page);
 		uint8_t bit = 0x80 >> (x & 7);
 		for(int p = 0; p < 4; p++) {
 			uint8_t on = (color & (1 << p)) ? bit : 0;
 			if(color & 0x80) {
-				vram[p][off] ^= on;
+				VP(p, off) ^= on;
 			} else {
-				vram[p][off] = (vram[p][off] & ~bit) | on;
+				VP(p, off) = (VP(p, off) & ~bit) | on;
 			}
 		}
 	}
@@ -471,12 +941,14 @@ uint8_t vga_get_pixel(int x, int y, int page)
 		return (mem[0xb8000 + (y & 1) * 0x2000 + (y >> 1) * 80 + (x >> 2)] >> ((3 - (x & 3)) * 2)) & 3;
 	} else if(model == 3) {
 		uint32_t o = (uint32_t)(y * bios.width + x);
-		return vram[o & 3][o & 0xfffc];
+		return VP(o & 3, o & 0xfffc);
+	} else if(model == 4 || model == 6) {
+		return vram_buf[packed_offset(x, y)];
 	}
 	uint32_t off = planar_offset(x, y, page);
 	uint8_t c = 0;
 	for(int p = 0; p < 4; p++) {
-		if(vram[p][off] & (0x80 >> (x & 7))) {
+		if(VP(p, off) & (0x80 >> (x & 7))) {
 			c |= 1 << p;
 		}
 	}
@@ -497,7 +969,7 @@ void vga_draw_char(int col, int row, uint8_t ch, uint8_t color, uint8_t bg, int 
 	uint32_t font = (uint32_t)(mem[vec * 4 + 2] | (mem[vec * 4 + 3] << 8)) * 16 + (mem[vec * 4] | (mem[vec * 4 + 1] << 8));
 	const uint8_t *glyph = mem + ((font + (vec == 0x1f ? (ch - 0x80) : ch) * ch_h) & 0xfffff);
 	int x0 = col * 8, y0 = row * ch_h;
-	bool xor_mode = (color & 0x80) && model != 3;
+	bool xor_mode = (color & 0x80) && (model == 1 || model == 2 || model == 5);
 	for(int y = 0; y < ch_h; y++) {
 		uint8_t bits = glyph[y];
 		for(int x = 0; x < 8; x++) {

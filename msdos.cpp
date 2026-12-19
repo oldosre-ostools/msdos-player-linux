@@ -1495,6 +1495,9 @@ UINT32 read_byte(UINT32 byteaddress)
 	if(byteaddress - vga_win_lo < vga_win_size) {
 		return vga_mem_read(byteaddress);
 	}
+	if(byteaddress - vga_lfb_base < vga_lfb_size) {
+		return vga_lfb_read(byteaddress);
+	}
 	if(byteaddress < MAX_MEM) {
 		ret = mem[byteaddress];
 	} else if((ADDR_MASK == 0xffffffff) && (byteaddress >= 0xffff8000)) {
@@ -1518,6 +1521,9 @@ UINT32 read_word(UINT32 byteaddress)
 	check_bp(byteaddress, &rd_break_point, 2);
 	if(byteaddress - vga_win_lo < vga_win_size) {
 		return vga_mem_read(byteaddress) | (vga_mem_read(byteaddress + 1) << 8);
+	}
+	if(byteaddress - vga_lfb_base < vga_lfb_size) {
+		return vga_lfb_read(byteaddress) | (vga_lfb_read(byteaddress + 1) << 8);
 	}
 	if(byteaddress < MAX_MEM - 1) {
 		if(byteaddress == 0x41c) {
@@ -1551,6 +1557,10 @@ UINT32 read_dword(UINT32 byteaddress)
 	if(byteaddress - vga_win_lo < vga_win_size) {
 		return vga_mem_read(byteaddress) | (vga_mem_read(byteaddress + 1) << 8) |
 		       (vga_mem_read(byteaddress + 2) << 16) | ((UINT32)vga_mem_read(byteaddress + 3) << 24);
+	}
+	if(byteaddress - vga_lfb_base < vga_lfb_size) {
+		return vga_lfb_read(byteaddress) | (vga_lfb_read(byteaddress + 1) << 8) |
+		       (vga_lfb_read(byteaddress + 2) << 16) | ((UINT32)vga_lfb_read(byteaddress + 3) << 24);
 	}
 	if(byteaddress < MAX_MEM - 3) {
 		ret = *(UINT32 *)(mem + byteaddress);
@@ -2330,6 +2340,10 @@ void write_byte(UINT32 byteaddress, UINT8 data)
 		vga_mem_write(byteaddress, data);
 		return;
 	}
+	if(byteaddress - vga_lfb_base < vga_lfb_size) {
+		vga_lfb_write(byteaddress, data);
+		return;
+	}
 	if(byteaddress >= MAX_MEM) {
 #ifdef SUPPORT_VDD
 		if(vdd_mem) {
@@ -2365,6 +2379,11 @@ void write_word(UINT32 byteaddress, UINT16 data)
 	if(byteaddress - vga_win_lo < vga_win_size) {
 		vga_mem_write(byteaddress, data & 0xff);
 		vga_mem_write(byteaddress + 1, data >> 8);
+		return;
+	}
+	if(byteaddress - vga_lfb_base < vga_lfb_size) {
+		vga_lfb_write(byteaddress, data & 0xff);
+		vga_lfb_write(byteaddress + 1, data >> 8);
 		return;
 	}
 	if(byteaddress >= MAX_MEM) {
@@ -2411,6 +2430,12 @@ void write_dword(UINT32 byteaddress, UINT32 data)
 	if(byteaddress - vga_win_lo < vga_win_size) {
 		for(int i = 0; i < 4; i++) {
 			vga_mem_write(byteaddress + i, (data >> (i * 8)) & 0xff);
+		}
+		return;
+	}
+	if(byteaddress - vga_lfb_base < vga_lfb_size) {
+		for(int i = 0; i < 4; i++) {
+			vga_lfb_write(byteaddress + i, (data >> (i * 8)) & 0xff);
 		}
 		return;
 	}
@@ -5949,6 +5974,9 @@ static int mouse_grid_mask_x()
 	int w, h, sx, sy;
 	mouse_geometry(&w, &h, &sx, &sy);
 	if(vga_graphics_active()) {
+		if(vga_svga_current() != NULL) {
+			return ~0;	// SVGA modes: whole pixels
+		}
 		int m = vga_current_mode() & 0x7f;
 		return (m == 0x0d || m == 0x13) ? ~1 : ~0;
 	}
@@ -12435,12 +12463,20 @@ void pcbios_graphics_window(bool show)
 	w32_graphics_show(show ? vga_render : NULL);
 }
 
+void pcbios_graphics_mode_done(int mode, bool clear);
+
 void pcbios_set_graphics_mode(int mode, bool clear)
 {
 	if(use_vram_thread) {
 		vram_flush();
 	}
 	vga_set_mode(mode, clear);
+	pcbios_graphics_mode_done(mode, clear);
+}
+
+// after a graphics mode set: the BIOS data area, fonts, mouse and window
+void pcbios_graphics_mode_done(int mode, bool clear)
+{
 	const vga_bios_mode *b = vga_bios_info();
 	mem[0x449] = mode;
 	*(UINT16 *)(mem + 0x44a) = b->cols;
@@ -13499,7 +13535,292 @@ inline void pcbios_int_10h_1dh()
 	}
 }
 
+inline void pcbios_int_10h_4fh_none();
+
+// ---------------------------------------------------------------------------
+// VESA BIOS Extensions 2.0, for the S3 Trio64 (MSDOS_SVGA=s3)
+// ---------------------------------------------------------------------------
+
+#define VBE_OEM_STRING	(VGA_VBE_TOP + 0x00)
+#define VBE_VENDOR	(VGA_VBE_TOP + 0x20)
+#define VBE_PRODUCT	(VGA_VBE_TOP + 0x40)
+#define VBE_REVISION	(VGA_VBE_TOP + 0x50)
+#define VBE_WINFUNC	(VGA_VBE_TOP + 0x60)
+#define VBE_MODE_LIST	(VGA_VBE_TOP + 0x80)
+#define VBE_SEG(a)	((UINT16)((a) >> 4))
+#define VBE_OFS(a)	((UINT16)((a) & 0x0f))
+
+static int vbe_start_x = 0, vbe_start_y = 0;
+
+void vbe_rom_init()
+{
+	memset(mem + VGA_VBE_TOP, 0, 0x100);
+	if(vga_svga != SVGA_S3) {
+		return;
+	}
+	strcpy((char *)mem + VBE_OEM_STRING, "S3 Incorporated. Trio64");
+	strcpy((char *)mem + VBE_VENDOR, "S3 Incorporated.");
+	strcpy((char *)mem + VBE_PRODUCT, "Trio64");
+	strcpy((char *)mem + VBE_REVISION, "Rev 1.0");
+	// window function (far call; BH, BL, DX as for AX=4F05h)
+	static const UINT8 winfunc[] = {
+		0x50,			// push ax
+		0xb8, 0x05, 0x4f,	// mov ax, 4F05h
+		0xcd, 0x10,		// int 10h
+		0x58,			// pop ax
+		0xcb,			// retf
+	};
+	memcpy(mem + VBE_WINFUNC, winfunc, sizeof(winfunc));
+	int count, n = 0;
+	const vga_vbe_mode *list = vga_svga_mode_list(&count);
+	for(int i = 0; i < count; i++) {
+		if(list[i].chip == SVGA_S3 && vga_svga_find(list[i].number) != NULL) {
+			*(UINT16 *)(mem + VBE_MODE_LIST + n * 2) = (UINT16)list[i].number;
+			n++;
+		}
+	}
+	*(UINT16 *)(mem + VBE_MODE_LIST + n * 2) = 0xffff;
+}
+
+static inline void vbe_far_ptr(UINT32 at, UINT32 addr)
+{
+	*(UINT16 *)(mem + at) = VBE_OFS(addr);
+	*(UINT16 *)(mem + at + 2) = VBE_SEG(addr);
+}
+
+static int vbe_bytes_per_pixel(const vga_vbe_mode *m)
+{
+	return (m->bpp == 32) ? 4 : (m->bpp >= 15) ? 2 : 1;
+}
+
+static void vbe_mode_info(const vga_vbe_mode *m, UINT32 buf)
+{
+	memset(mem + buf, 0, 256);
+	bool planar = (m->bpp == 4);
+	int pitch = planar ? m->width / 8 : m->width * vbe_bytes_per_pixel(m);
+	UINT32 page = (UINT32)pitch * m->height * (planar ? 4 : 1);
+	int pages = (int)(vga_vram_size / page) - 1;
+	if(pages > 255) pages = 255;
+	if(pages < 0) pages = 0;
+	UINT16 attr = 0x001b;		// supported, extra info, colour, graphics
+	if(m->bpp <= 8) attr |= 0x0004;	// BIOS text output
+	if(vga_lfb_size) attr |= 0x0080;	// linear frame buffer
+	*(UINT16 *)(mem + buf + 0x00) = attr;
+	mem[buf + 0x02] = 0x07;		// window A: exists, readable, writable
+	mem[buf + 0x03] = 0x00;
+	*(UINT16 *)(mem + buf + 0x04) = 64;	// granularity, KB
+	*(UINT16 *)(mem + buf + 0x06) = 64;	// size, KB
+	*(UINT16 *)(mem + buf + 0x08) = 0xa000;
+	*(UINT16 *)(mem + buf + 0x0a) = 0x0000;
+	vbe_far_ptr(buf + 0x0c, VBE_WINFUNC);
+	*(UINT16 *)(mem + buf + 0x10) = (UINT16)pitch;
+	*(UINT16 *)(mem + buf + 0x12) = (UINT16)m->width;
+	*(UINT16 *)(mem + buf + 0x14) = (UINT16)m->height;
+	mem[buf + 0x16] = 8;
+	mem[buf + 0x17] = (m->height >= 400) ? 16 : (m->height >= 350) ? 14 : 8;
+	mem[buf + 0x18] = planar ? 4 : 1;
+	mem[buf + 0x19] = (UINT8)m->bpp;
+	mem[buf + 0x1a] = 1;			// banks
+	mem[buf + 0x1b] = planar ? 3 : (m->bpp == 8) ? 4 : 6;	// planar, packed, direct
+	mem[buf + 0x1c] = 0;			// bank size
+	mem[buf + 0x1d] = (UINT8)pages;
+	mem[buf + 0x1e] = 1;
+	if(m->bpp >= 15) {
+		// red, green, blue, reserved: size and position
+		static const UINT8 m15[8] = {5, 10, 5, 5, 5, 0, 1, 15};
+		static const UINT8 m16[8] = {5, 11, 6, 5, 5, 0, 0, 0};
+		static const UINT8 m32[8] = {8, 16, 8, 8, 8, 0, 8, 24};
+		const UINT8 *mask = (m->bpp == 15) ? m15 : (m->bpp == 16) ? m16 : m32;
+		memcpy(mem + buf + 0x1f, mask, 8);
+		memcpy(mem + buf + 0x36, mask, 8);	// VBE 3.0: linear modes
+	}
+	if(vga_lfb_size) {
+		*(UINT32 *)(mem + buf + 0x28) = VGA_LFB_BASE;
+	}
+	*(UINT16 *)(mem + buf + 0x32) = (UINT16)pitch;	// VBE 3.0 fields
+	mem[buf + 0x34] = (UINT8)pages;
+	mem[buf + 0x35] = (UINT8)pages;
+}
+
+// a mode set through VBE or the ET4000 BIOS: the BIOS data area as for the
+// standard graphics modes
+void pcbios_svga_mode_set(const vga_vbe_mode *m, bool clear)
+{
+	if(use_vram_thread) {
+		vram_flush();
+	}
+	vga_svga_set_mode(m, clear, true);
+	vbe_start_x = vbe_start_y = 0;
+	// BIOS mode byte: the ET4000's own numbers, and for VBE modes the low
+	// byte with bit 6 set (not a standard mode, still a graphics one)
+	pcbios_graphics_mode_done((m->number < 0x100) ? m->number : (0x40 | (m->number & 0x3f)), clear);
+}
+
 inline void pcbios_int_10h_4fh()
+{
+	if(vga_svga != SVGA_S3) {
+		pcbios_int_10h_4fh_none();
+		return;
+	}
+	UINT32 buf = CPU_ES_BASE + CPU_DI;
+	const vga_vbe_mode *cur = vga_svga_current();
+	switch(CPU_AL) {
+	case 0x00: // controller information
+		{
+			bool vbe2 = memcmp(mem + buf, "VBE2", 4) == 0;
+			memset(mem + buf, 0, vbe2 ? 512 : 256);
+			memcpy(mem + buf, "VESA", 4);
+			*(UINT16 *)(mem + buf + 0x04) = 0x0200;
+			vbe_far_ptr(buf + 0x06, VBE_OEM_STRING);
+			*(UINT32 *)(mem + buf + 0x0a) = 0x00000001;	// DAC switchable to 8 bits
+			vbe_far_ptr(buf + 0x0e, VBE_MODE_LIST);
+			*(UINT16 *)(mem + buf + 0x12) = (UINT16)(vga_vram_size >> 16);
+			*(UINT16 *)(mem + buf + 0x14) = 0x0100;
+			vbe_far_ptr(buf + 0x16, VBE_VENDOR);
+			vbe_far_ptr(buf + 0x1a, VBE_PRODUCT);
+			vbe_far_ptr(buf + 0x1e, VBE_REVISION);
+			CPU_AX = 0x004f;
+		}
+		break;
+	case 0x01: // mode information
+		{
+			// mode numbers: bits 0-10 (bit 9 for S3's OEM modes 2xxh)
+			const vga_vbe_mode *m = vga_svga_find(CPU_CX & 0x7ff);
+			if(m == NULL || m->number < 0x100) {
+				CPU_AX = 0x014f;
+				break;
+			}
+			vbe_mode_info(m, buf);
+			CPU_AX = 0x004f;
+		}
+		break;
+	case 0x02: // set mode: BX bit 15 = keep memory, bit 14 = linear frame buffer
+		{
+			int number = CPU_BX & 0x7ff;
+			bool clear = !(CPU_BX & 0x8000);
+			if(number < 0x100) {
+				UINT16 bx = CPU_BX;
+				CPU_AX = (UINT16)(number | (clear ? 0 : 0x80));
+				pcbios_int_10h_00h();
+				CPU_BX = bx;
+				CPU_AX = 0x004f;
+				break;
+			}
+			const vga_vbe_mode *m = vga_svga_find(number);
+			if(m == NULL || ((CPU_BX & 0x4000) && !vga_lfb_size) || !vga_enabled) {
+				CPU_AX = 0x014f;
+				break;
+			}
+			pcbios_svga_mode_set(m, clear);
+			CPU_AX = 0x004f;
+		}
+		break;
+	case 0x03: // current mode
+		CPU_BX = cur ? (UINT16)cur->number : mem[0x449];
+		CPU_AX = 0x004f;
+		break;
+	case 0x05: // window control: BH 0 set, 1 get; BL window (A only); DX position
+		if(CPU_BL != 0) {
+			CPU_AX = 0x014f;
+		} else if(CPU_BH == 0) {
+			vga_svga_set_bank(CPU_DX);
+			CPU_AX = 0x004f;
+		} else if(CPU_BH == 1) {
+			CPU_DX = (UINT16)vga_svga_bank();
+			CPU_AX = 0x004f;
+		} else {
+			CPU_AX = 0x014f;
+		}
+		break;
+	case 0x06: // logical scan line length
+		{
+			if(cur == NULL) {
+				CPU_AX = 0x014f;
+				break;
+			}
+			bool planar = (cur->bpp == 4);
+			int bpp = vbe_bytes_per_pixel(cur);
+			int unit = planar ? 2 : 8;		// what the CRTC offset counts
+			int max_bytes = 1023 * unit;
+			UINT32 plane_size = planar ? vga_vram_size / 4 : vga_vram_size;
+			if((UINT32)max_bytes > plane_size / cur->height) {
+				max_bytes = (int)(plane_size / cur->height) / unit * unit;
+			}
+			int bytes;
+			switch(CPU_BL) {
+			case 0x00: bytes = planar ? (CPU_CX + 7) / 8 : CPU_CX * bpp; break;
+			case 0x02: bytes = CPU_CX; break;
+			case 0x03: bytes = max_bytes; break;
+			default:   bytes = vga_svga_pitch(); break;
+			}
+			bytes = (bytes + unit - 1) / unit * unit;
+			if(CPU_BL == 0x00 || CPU_BL == 0x02) {
+				if(bytes > max_bytes || bytes < (planar ? cur->width / 8 : cur->width * bpp)) {
+					CPU_AX = 0x024f;	// does not fit
+					break;
+				}
+				vga_svga_set_pitch(bytes);
+			}
+			CPU_BX = (UINT16)bytes;
+			CPU_CX = (UINT16)(planar ? bytes * 8 : bytes / bpp);
+			CPU_DX = (UINT16)(plane_size / bytes);
+			CPU_AX = 0x004f;
+		}
+		break;
+	case 0x07: // display start: BL 00h/80h set (CX pixel, DX line), 01h get
+		if(cur == NULL) {
+			CPU_AX = 0x014f;
+		} else if(CPU_BL == 0x00 || CPU_BL == 0x80) {
+			UINT32 pitch = (UINT32)vga_svga_pitch();
+			UINT32 x = CPU_CX;
+			UINT32 offset = CPU_DX * pitch + ((cur->bpp == 4) ? x / 8 : x * vbe_bytes_per_pixel(cur));
+			vga_svga_set_start(offset);
+			vbe_start_x = CPU_CX;
+			vbe_start_y = CPU_DX;
+			CPU_AX = 0x004f;
+		} else if(CPU_BL == 0x01) {
+			CPU_BH = 0;
+			CPU_CX = (UINT16)vbe_start_x;
+			CPU_DX = (UINT16)vbe_start_y;
+			CPU_AX = 0x004f;
+		} else {
+			CPU_AX = 0x014f;
+		}
+		break;
+	case 0x08: // DAC palette width: BL 0 set (BH bits), 1 get
+		if(CPU_BL == 0x00) {
+			vga_dac_8bit = (CPU_BH >= 8);
+		} else if(CPU_BL != 0x01) {
+			CPU_AX = 0x014f;
+			break;
+		}
+		CPU_BH = vga_dac_8bit ? 8 : 6;
+		CPU_AX = 0x004f;
+		break;
+	case 0x09: // palette data: BL 00h/80h set, 01h get; CX entries from DX, at ES:DI (B, G, R, 0)
+		if(CPU_BL == 0x00 || CPU_BL == 0x80 || CPU_BL == 0x01) {
+			for(int i = 0; i < CPU_CX && CPU_DX + i < 256; i++) {
+				UINT8 *e = mem + buf + i * 4;
+				UINT8 *d = vga_dac_regs + (CPU_DX + i) * 3;
+				if(CPU_BL == 0x01) {
+					e[0] = d[2]; e[1] = d[1]; e[2] = d[0]; e[3] = 0;
+				} else {
+					d[0] = e[2]; d[1] = e[1]; d[2] = e[0];
+				}
+			}
+			CPU_AX = 0x004f;
+		} else {
+			CPU_AX = 0x014f;
+		}
+		break;
+	default:
+		// 04h (state), 0Ah (protected mode interface), 0Bh and up: not here
+		CPU_AX = 0x014f;
+		break;
+	}
+}
+
+inline void pcbios_int_10h_4fh_none()
 {
 	switch(CPU_AL) {
 	case 0x00:
@@ -26834,6 +27155,7 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 		memcpy(mem + VGA_STATIC_FUNC_TOP, func, sizeof(func));
 		vga_copy_rom_fonts(mem + VGA_FONT_8X8);
 		mem[VGA_FONT_ALT] = 0;	// no 9-pixel-wide alternates
+		vbe_rom_init();
 		if(!vga_enabled) {
 			// text modes only
 			mem[VGA_STATIC_FUNC_TOP + 0] = 0x8f;	// 00h-03h, 07h
@@ -27888,6 +28210,13 @@ void hardware_init()
 	cmos_init();
 	kbd_init();
 	beep_init();
+	{
+		// optional SVGA: MSDOS_SVGA=et4000 or s3 (VESA), MSDOS_SVGA_MEM in KB;
+		// a linear frame buffer needs 32-bit physical addresses
+		const char *svga = getenv("MSDOS_SVGA");
+		const char *svga_mem = getenv("MSDOS_SVGA_MEM");
+		vga_svga_init(svga, svga_mem ? atoi(svga_mem) : 0, ADDR_MASK == 0xffffffff);
+	}
 	vga_init();
 	static const sound_hooks hooks = { sound_irq_hook, sound_dma_hook };
 	sound_init(&hooks, pit_now());
@@ -30331,6 +30660,8 @@ void crtc_write_data(UINT8 data)
 			crtc_regs[crtc_addr] = data;
 			crtc_changed[crtc_addr] = 1;
 		}
+	} else {
+		vga_crtc_ext_write(crtc_addr, data);	// SVGA chips (or nothing)
 	}
 }
 
@@ -30339,7 +30670,7 @@ UINT8 crtc_read_data()
 	if(crtc_addr < 25) {
 		return crtc_regs[crtc_addr];
 	}
-	return 0xff;
+	return vga_crtc_ext_read(crtc_addr);
 }
 
 // VGA
@@ -30609,6 +30940,9 @@ UINT8 read_io_byte(UINT32 addr)
 	case 0x3cc:
 		val = vga_read_ctrl();
 		break;
+	case 0x3cd:
+		val = vga_et4000_segment_read();	// ET4000 bank select
+		break;
 	case 0x3ce:
 		val = vga_gfx_addr;
 		break;
@@ -30836,6 +31170,9 @@ void write_io_byte(UINT32 addr, UINT8 val)
 	case 0x3cf:
 		vga_write_gfx_data(val);
 		break;
+	case 0x3cd:
+		vga_et4000_segment_write(val);	// ET4000 bank select
+		break;
 	case 0x3d9:
 		// CGA color select
 		mem[0x466] = val;
@@ -30848,6 +31185,9 @@ void write_io_byte(UINT32 addr, UINT8 val)
 		break;
 	case 0x3f8: case 0x3f9: case 0x3fa: case 0x3fb: case 0x3fc: case 0x3fd: case 0x3fe: case 0x3ff:
 		sio_write(0, addr, val);
+		break;
+	case 0x3bf: case 0x3d8:
+		vga_et4000_key_write(addr, val);	// ET4000 key (3BFh = 3, 3D8h = A0h)
 		break;
 	default:
 		sound_io_write(addr, val, pit_now());
