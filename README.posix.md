@@ -271,6 +271,13 @@ CWSDPMI) is loaded: no real Windows would leave it in that state, and
 programs that see Windows pick Windows-only code paths (Quake's
 "Win95" memory handling, for one).
 
+EMS (`-x`) works by copying pages: mapping a page copies its 16 KB into
+the page frame, and unmapping copies it back. One logical page can be
+mapped into two frame slots at once, and programs rely on the two views
+showing the same memory. CPU writes, DOS file reads and XMS moves into
+the frame therefore reach every slot that holds the page. Without that,
+Master of Magic drew its screens sheared into diagonal strips.
+
 ## Not yet available on POSIX
 
 * Serial ports (`SUPPORT_UART`), printers (np21 printer emulation), VDDs.

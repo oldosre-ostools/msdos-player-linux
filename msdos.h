@@ -376,6 +376,10 @@ typedef struct ems_handle_s {
 
 ems_handle_t ems_handles[MAX_EMS_HANDLES + 1] = {0};
 ems_page_t ems_pages[4];
+extern UINT8 ems_alias[4];
+extern bool ems_alias_any;
+void ems_alias_write(UINT32 addr, UINT8 data);
+void ems_alias_sync(UINT32 addr, UINT32 len);
 int free_ems_pages;
 
 void ems_init();

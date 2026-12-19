@@ -2344,6 +2344,9 @@ void write_byte(UINT32 byteaddress, UINT8 data)
 		vga_lfb_write(byteaddress, data);
 		return;
 	}
+	if(ems_alias_any && byteaddress - EMS_TOP < EMS_SIZE) {
+		ems_alias_write(byteaddress, data);
+	}
 	if(byteaddress >= MAX_MEM) {
 #ifdef SUPPORT_VDD
 		if(vdd_mem) {
@@ -2385,6 +2388,13 @@ void write_word(UINT32 byteaddress, UINT16 data)
 		vga_lfb_write(byteaddress, data & 0xff);
 		vga_lfb_write(byteaddress + 1, data >> 8);
 		return;
+	}
+	if(ems_alias_any && byteaddress - (EMS_TOP - 1) < EMS_SIZE + 1) {
+		for(int i = 0; i < 2; i++) {
+			if(byteaddress + i - EMS_TOP < EMS_SIZE) {
+				ems_alias_write(byteaddress + i, (data >> (i * 8)) & 0xff);
+			}
+		}
 	}
 	if(byteaddress >= MAX_MEM) {
 #ifdef SUPPORT_VDD
@@ -2438,6 +2448,13 @@ void write_dword(UINT32 byteaddress, UINT32 data)
 			vga_lfb_write(byteaddress + i, (data >> (i * 8)) & 0xff);
 		}
 		return;
+	}
+	if(ems_alias_any && byteaddress - (EMS_TOP - 3) < EMS_SIZE + 3) {
+		for(int i = 0; i < 4; i++) {
+			if(byteaddress + i - EMS_TOP < EMS_SIZE) {
+				ems_alias_write(byteaddress + i, (data >> (i * 8)) & 0xff);
+			}
+		}
 	}
 	if((byteaddress < MEMORY_END - 3) || ((byteaddress >= DUMMY_TOP) && (byteaddress < MAX_MEM - 3))) {
 		*(UINT32 *)(mem + byteaddress) = data;
@@ -18610,7 +18627,11 @@ inline void msdos_int_21h_3fh()
 						
 						while(count > 0) {
 							// Mr.cracyc's original code considered the page fault
-							int page_total = msdos_read(process, fd, mem + CPU_TRANS_PAGING_ADDR(addr), page_count);
+							UINT32 phys = CPU_TRANS_PAGING_ADDR(addr);
+							int page_total = msdos_read(process, fd, mem + phys, page_count);
+							if(page_total > 0) {
+								ems_alias_sync(phys, page_total);
+							}
 							if(page_total < 0) {
 								if(total == 0) {
 									total = -1;
@@ -18635,6 +18656,9 @@ inline void msdos_int_21h_3fh()
 #endif
 					{
 						int res = msdos_read(process, fd, mem + CPU_DS_BASE + CPU_DX, CPU_CX);
+						if(res > 0) {
+							ems_alias_sync(CPU_DS_BASE + CPU_DX, res);	// e.g. straight into the EMS page frame
+						}
 						if(res < 0) {
 							CPU_AX = msdos_error_code(_doserrno);
 							CPU_SET_C_FLAG(1);
@@ -25377,12 +25401,16 @@ inline void msdos_call_xms_0bh()
 		dest_buffer = mem + emb_handle->address;
 		dest_addr_max = emb_handle->size_kb * 1024;
 	}
+	UINT32 dest_start = dest_addr;
 	for(int i = 0; i < copy_length; i++) {
 		if(src_addr < src_addr_max && dest_addr < dest_addr_max) {
 			dest_buffer[dest_addr++] = src_buffer[src_addr++];
 		} else {
 			break;
 		}
+	}
+	if(dest_handle == 0) {
+		ems_alias_sync(dest_start, dest_addr - dest_start);
 	}
 	CPU_AX = 0x0001;
 	CPU_BL = 0x00;
@@ -28547,6 +28575,62 @@ void ems_release_pages(int handle)
 	}
 }
 
+// The page frame holds copies of the mapped pages (DOS reads files straight
+// into it). One logical page can be mapped into several physical pages at
+// once, though, and then they are the same memory: programs that slide a
+// window over their data do it (Master of Magic). So such aliases take the
+// page's latest contents when mapped, and CPU writes to one of them go to
+// the others too (ems_alias, checked by the memory write functions).
+UINT8 ems_alias[4];		// per physical page: the other pages it aliases
+bool ems_alias_any = false;
+
+static void ems_update_alias()
+{
+	ems_alias_any = false;
+	for(int i = 0; i < 4; i++) {
+		ems_alias[i] = 0;
+		for(int j = 0; j < 4; j++) {
+			if(j != i && ems_pages[i].mapped && ems_pages[j].mapped &&
+			   ems_pages[i].handle == ems_pages[j].handle && ems_pages[i].page == ems_pages[j].page) {
+				ems_alias[i] |= 1 << j;
+				ems_alias_any = true;
+			}
+		}
+	}
+}
+
+void ems_alias_write(UINT32 addr, UINT8 data)
+{
+	UINT32 offset = addr - EMS_TOP;
+	UINT8 others = ems_alias[offset >> 14];
+	for(int j = 0; j < 4; j++) {
+		if(others & (1 << j)) {
+			mem[EMS_TOP + 0x4000 * j + (offset & 0x3fff)] = data;
+		}
+	}
+}
+
+// after the emulator itself wrote guest memory (a DOS read, a memory move):
+// copy what landed in the page frame to the pages that alias it
+void ems_alias_sync(UINT32 addr, UINT32 len)
+{
+	if(!ems_alias_any || len == 0 || addr >= EMS_TOP + EMS_SIZE || addr + len <= EMS_TOP) {
+		return;
+	}
+	UINT32 lo = max(addr, (UINT32)EMS_TOP), hi = min(addr + len, (UINT32)(EMS_TOP + EMS_SIZE));
+	while(lo < hi) {
+		UINT32 offset = lo - EMS_TOP;
+		UINT32 n = min(hi - lo, 0x4000 - (offset & 0x3fff));
+		UINT8 others = ems_alias[offset >> 14];
+		for(int j = 0; j < 4; j++) {
+			if(others & (1 << j)) {
+				memcpy(mem + EMS_TOP + 0x4000 * j + (offset & 0x3fff), mem + lo, n);
+			}
+		}
+		lo += n;
+	}
+}
+
 void ems_map_page(int physical, int handle, int logical)
 {
 	if(ems_pages[physical].mapped) {
@@ -28556,11 +28640,24 @@ void ems_map_page(int physical, int handle, int logical)
 		ems_unmap_page(physical);
 	}
 	if(ems_handles[handle].allocated && ems_handles[handle].buffer != NULL && logical < ems_handles[handle].pages) {
-		memcpy(mem + EMS_TOP + 0x4000 * physical, ems_handles[handle].buffer + 0x4000 * logical, 0x4000);
+		// mapped elsewhere already: that copy is the current one
+		int from = -1;
+		for(int j = 0; j < 4; j++) {
+			if(j != physical && ems_pages[j].mapped && ems_pages[j].handle == handle && ems_pages[j].page == logical) {
+				from = j;
+				break;
+			}
+		}
+		if(from >= 0) {
+			memcpy(mem + EMS_TOP + 0x4000 * physical, mem + EMS_TOP + 0x4000 * from, 0x4000);
+		} else {
+			memcpy(mem + EMS_TOP + 0x4000 * physical, ems_handles[handle].buffer + 0x4000 * logical, 0x4000);
+		}
 	}
 	ems_pages[physical].handle = handle;
 	ems_pages[physical].page = logical;
 	ems_pages[physical].mapped = true;
+	ems_update_alias();
 }
 
 void ems_unmap_page(int physical)
@@ -28573,6 +28670,7 @@ void ems_unmap_page(int physical)
 			memcpy(ems_handles[handle].buffer + 0x4000 * logical, mem + EMS_TOP + 0x4000 * physical, 0x4000);
 		}
 		ems_pages[physical].mapped = false;
+		ems_update_alias();
 	}
 }
 

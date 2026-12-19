@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys svga; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys svga ems; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -133,6 +133,11 @@ check "XMS driver call, INT 43h left to the font" "XMS 3.00, INT 43h font" "$out
 # without MSDOS_SVGA there is no VESA BIOS (and no ET4000 modes)
 out=$(run "$bin" SVGA.COM V)
 check "no SVGA by default: no VESA BIOS" "no VESA BIOS" "$out"
+
+# EMS (-x): a page mapped into two physical pages is one page, for CPU
+# writes and for DOS reads into the page frame (Master of Magic)
+out=$(run "$bin" -x EMS.COM)
+check "EMS: aliased pages stay the same memory" "cpu ok, dos ok" "$out"
 
 # Windows is hidden from DOS-extended programs (they look for DPMI first)
 out=$(run "$bin" WINDOWS.COM)
