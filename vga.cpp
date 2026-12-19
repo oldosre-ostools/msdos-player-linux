@@ -842,10 +842,15 @@ int vga_render(uint32_t *px, int max_w, int max_h, int *w, int *h)
 
 uint8_t vga_input_status1(unsigned long long pit_ticks)
 {
-	// timing of the standard modes: 449 lines at 70 Hz, 525 at 60 Hz
+	// timing of the standard modes: 449 lines at 70 Hz, 525 at 60 Hz; SVGA
+	// modes (more than 480 lines) at 60 Hz with about 5% of blanking, so
+	// that retrace still comes (programs wait for it)
 	const uint8_t *cr = crtc_regs;
 	int vde = (cr[0x12] | ((cr[7] & 0x02) << 7) | ((cr[7] & 0x40) << 3)) + 1;
-	int total = (vde > 400) ? 525 : 449;
+	if(svga_cur != NULL) {
+		vde = svga_cur->height * ((svga_cur->height <= 240) ? 2 : 1);
+	}
+	int total = (vde > 480) ? vde + vde / 20 + 13 : (vde > 400) ? 525 : 449;
 	double hz = (vde > 400) ? 60.0 : 70.086;
 	double frame = 1193182.0 / hz;
 	double line_ticks = frame / total;

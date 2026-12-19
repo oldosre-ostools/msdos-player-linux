@@ -10,6 +10,8 @@
 ;   H  S3 VBE mode 111h (640x480, 16 bpp): red at (320,240), green at (10,10)
 ;   D  S3 VBE 8-bit DAC: AX=4F08h, colour 1 = 12h 34h 56h with AX=4F09h,
 ;      in mode 101h at (0,0)
+;   R  ET4000 mode 38h: 3DAh bit 3 (vertical retrace) comes and goes, as
+;      games wait on it; 768 visible lines are more than a VGA frame has
 ; Each waits for a key with the picture up (for the window dump), then goes
 ; back to text mode and prints what it found.
 cpu 386
@@ -26,6 +28,8 @@ org 100h
 	je t_h
 	cmp al, 'D'
 	je t_d
+	cmp al, 'R'
+	je t_r
 	mov si, m_usage
 	jmp done
 
@@ -206,6 +210,34 @@ t_d:	mov ax, 4f02h
 	call hold
 	jmp done
 
+; --- vertical retrace in a 1024x768 mode
+t_r:	mov ax, 0038h
+	int 10h
+	mov si, m_noret
+	mov dx, 3dah
+	mov ebx, 4000000h		; bounded: no retrace must not hang the test
+.r1:	in al, dx			; out of retrace
+	test al, 8
+	jz .r2
+	dec ebx
+	jnz .r1
+	jmp done
+.r2:	in al, dx			; into retrace
+	test al, 8
+	jnz .r3
+	dec ebx
+	jnz .r2
+	jmp done
+.r3:	in al, dx			; and out again
+	test al, 8
+	jz .r4
+	dec ebx
+	jnz .r3
+	jmp done
+.r4:	mov si, m_ok
+	call hold
+	jmp done
+
 hold:	mov ah, 0			; wait for a key
 	int 16h
 	ret
@@ -320,10 +352,11 @@ dec16:	mov bx, 10
 	loop .b
 	ret
 
-m_usage	db 'usage: SVGA E|P|V|H|D', 13, 10, '$'
+m_usage	db 'usage: SVGA E|P|V|H|D|R', 13, 10, '$'
 m_ok	db 'ok', 13, 10, '$'
 m_bad	db 'bank read back wrong', 13, 10, '$'
 m_nomode db 'mode not set', 13, 10, '$'
+m_noret	db 'no vertical retrace', 13, 10, '$'
 m_novbe	db 'no VESA BIOS', 13, 10, '$'
 m_vinfo	db '$'
 m_dac	db '$'

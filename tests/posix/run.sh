@@ -171,7 +171,8 @@ else
 	check "text window keys: digit, arrow, Escape, Enter" "0635 5000 011B 1C0D" "$out"
 	# SVGA (MSDOS_SVGA): ET4000 banks (3CDh), planar banks, the S3's VESA BIOS
 	# (information, banks through AX=4F05h and the window function, scan line
-	# length, 16 bpp, 8-bit DAC); each case's text, then its picture
+	# length, 16 bpp, 8-bit DAC), retrace in 1024x768; each case's text, then
+	# its picture
 	svga_case() {	# chip case expected-text checks...
 		local chip=$1 t=$2 want=$3 size=$4
 		shift 4
@@ -190,6 +191,7 @@ else
 	svga_case s3 V "VESA 0200 64 S3 mode 105h 1024x768x8 attr 9F lfb E0000000 lines 2048 2048 1024" 1024x768 1000,700=FFFF55 0,320=FF5555 999,700=000000
 	svga_case s3 H "ok" 640x480 320,240=FF0000 10,10=00FF00 11,10=000000
 	svga_case s3 D "DAC 8" 640x480 0,0=123456 1,0=000000
+	svga_case et4000 R "ok" 1024x768 0,0=000000
 	# font pointers (AX=1130h) lead to the ROM fonts; AX=1121h fonts are drawn
 	out=$(SDL_VIDEODRIVER=offscreen run "$bin" FONT.COM)
 	check "BIOS font pointers (8x8, 8x14, 8x16, INT 1Fh, INT 43h)" "1236 1424 1622 996 1622" "$out"

@@ -79,7 +79,7 @@ The VGA is emulated the way the hardware works rather than per BIOS mode:
   DAC, so register-tweaked modes such as Mode X, page flipping, split
   screens and palette effects come out as on a VGA;
 * port 3DAh reports display enable and vertical retrace from the CRTC
-  timing (70 Hz, or 60 Hz for 480-line modes);
+  timing (70 Hz, or 60 Hz for 480-line and SVGA modes);
 * the BIOS writes text into graphics modes (teletype, write character,
   write string, with the 8x8, 8x14 or 8x16 ROM font) and DOS console output
   goes there too, as through a real CON driver; pixels, scrolling, CGA
@@ -122,6 +122,12 @@ and conventional memory reaches up to B8000h (736 KB) as before.
 `MSDOS_SVGA_MEM` sets the video memory in KB (512 to 4096; the ET4000 has up
 to 1 MB); modes that do not fit are not offered. The window grows for the
 higher resolutions while the desktop has room (up to 1280x1024).
+
+Only the ET4000's own bank layout is emulated, not the older ET3000's
+(3 bits each for the read and write bank). In programs that list both,
+choose the ET4000 entry. In Moraff's World, that is the ET4000 entry of
+the 1024x768x16 chip menu, not "Tseng Labs (Genoa 5400, Orchid,
+Cardinal)".
 
 Tested with Moraff's World (its 800x600x16, 1024x768x16 and 1024x768x256
 modes on the ET4000, 1024x768x256 with its S3 choices) and FastDoom's VESA
