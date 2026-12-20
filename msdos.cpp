@@ -1691,11 +1691,51 @@ COORD shift_coord(COORD origin, DWORD pos)
 	return co;
 }
 
+#ifdef _WIN32
+// a window of class ConsoleWindowClass belongs to conhost itself; under a
+// pseudo console GetConsoleWindow() returns a stand-in of another class
+bool in_conhost_window()
+{
+	HWND w = GetConsoleWindow();
+	WCHAR cls[64];
+	if(w == NULL || !GetClassNameW(w, cls, 64)) {
+		return false;
+	}
+	return wcscmp(cls, L"ConsoleWindowClass") == 0;
+}
+
+// 24-bit colour, as on POSIX: COLORTERM=truecolor/24bit, or MSDOS_COLORS
+bool want_truecolor()
+{
+	bool t = false;
+	if(const char *ct = getenv("COLORTERM")) {
+		t = strstr(ct, "truecolor") != NULL || strstr(ct, "24bit") != NULL;
+	}
+	if(const char *mc = getenv("MSDOS_COLORS")) {
+		t = atoi(mc) > 16;
+	}
+	return t;
+}
+#endif
+
 void set_console_attr(HANDLE hout, WORD attr)
 {
-	char buf[8];
+	char buf[64];
 	int len, n;
 	bool blink = (mem[0x465] & 0x20) != 0;
+
+	if(vt_truecolor && mem[0x449] != 0x07) {
+		// the program's VGA palette (palette registers and DAC) as it is
+		// now: text keeps the colours of the moment it was written
+		UINT32 f = vga_text_rgb(attr & 0x0f);
+		UINT32 b = vga_text_rgb((attr >> 4) & (blink ? 0x07 : 0x0f));
+		len = sprintf(buf, "\x1b[0;38;2;%u;%u;%u;48;2;%u;%u;%u%sm",
+			(unsigned)(f >> 16), (unsigned)((f >> 8) & 0xff), (unsigned)(f & 0xff),
+			(unsigned)(b >> 16), (unsigned)((b >> 8) & 0xff), (unsigned)(b & 0xff),
+			((attr & 0x80) && blink) ? ";5" : "");
+		WriteConsoleA(hout, buf, len, NULL, NULL);
+		return;
+	}
 
 	WriteConsoleA(hout, "\x1b[m", 3, NULL, NULL);
 	if(mem[0x449] == 0x07) {
@@ -4889,7 +4929,17 @@ int main(int argc, char *argv[], char *envp[])
 
 	glyph_char = active_code_page == 437;
 #ifdef _WIN32
-	if(is_win10_or_later) use_vt = true;
+	// A classic console window (conhost.exe) shows console cells with their
+	// 16-colour table. Anything else (a pseudo console: Windows Terminal,
+	// PuTTY's pterm, other ConPTY hosts) gets ANSI, which can carry the
+	// VGA palette in 24-bit colour. MSDOS_CONSOLE=ansi or cells decides
+	// instead; -vt toggles whichever was chosen.
+	if(is_win10_or_later) use_vt = !in_conhost_window();
+	if(const char *mc = getenv("MSDOS_CONSOLE")) {
+		if(_stricmp(mc, "ansi") == 0 || _stricmp(mc, "vt") == 0) use_vt = true;
+		if(_stricmp(mc, "cells") == 0 || _stricmp(mc, "conhost") == 0) use_vt = false;
+	}
+	vt_truecolor = want_truecolor();
 #endif
 	// on POSIX the compat console is a full screen buffer, so the native
 	// (non-VT) console path is used; -vt still toggles it for testing

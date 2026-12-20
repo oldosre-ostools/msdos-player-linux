@@ -1469,6 +1469,7 @@ bool cursor_moved;
 bool cursor_moved_by_crtc;
 bool cursor_moved_no_idle = false;
 bool use_vt = false;
+bool vt_truecolor = false;	// VT output in 24-bit colour, following the VGA palette
 char *title = NULL;
 
 FIFO *kbc_buffer = NULL;

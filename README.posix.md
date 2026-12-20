@@ -41,6 +41,13 @@ alone.
   repaints at once in the new palette. Setting a text mode restores the
   default palette unless default palette loading is off (INT 10h AX=1201h
   BL=31h).
+
+  On Windows, a classic console window (conhost.exe) is given console
+  cells, with the console's own 16-colour table. Any other host, i.e. a
+  pseudo console such as Windows Terminal or PuTTY's pterm, is given
+  ANSI output, which follows the VGA palette in 24-bit colour under the
+  same `COLORTERM`/`MSDOS_COLORS` rule. `MSDOS_CONSOLE=ansi` or
+  `MSDOS_CONSOLE=cells` overrides the choice; `-vt` toggles it.
 * Attribute bit 7 blinks (the VGA default) until a program selects bright
   backgrounds with `INT 10h AX=1003h BL=0`.
 * Keyboard: keys arrive as Win32-style key events with PC scan codes. In
