@@ -35,6 +35,11 @@ Each emulated CPU is its own executable, `msdos_<cpu>`:
 
       cmake -B build -DMSDOS_CPUS="i286;i386"
 
+  Each executable is that CPU and nothing newer: a program using a later
+  CPU's instructions stops with an invalid opcode (exception 06h), as on
+  the real chip. Duke Nukem 3D and other Build engine games use the 486's
+  `BSWAP`, for one, so they need `msdos_i486` or newer, or `msdos_ia32`.
+
 * `msdos_ia32`: the Neko Project 21/W IA-32 core (`MSDOS_IA32`, on by
   default). Its sources are Shift-JIS; MSVC is told so, while GCC and clang
   read them as bytes (no comment there ends in a byte that would act as a

@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys svga ems; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys svga ems clock; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -138,6 +138,11 @@ check "no SVGA by default: no VESA BIOS" "no VESA BIOS" "$out"
 # writes and for DOS reads into the page frame (Master of Magic)
 out=$(run "$bin" -x EMS.COM)
 check "EMS: aliased pages stay the same memory" "cpu ok, dos ok" "$out"
+
+# INT 21h AH=2Ch is not answered at host speed, or delay loops calibrated
+# on it overflow (Duke Nukem 3D's SETUP hung for many minutes)
+out=$(run "$bin" CLOCK.COM)
+check "DOS clock calls are not too fast to count" "clock ok" "$out"
 
 # Windows is hidden from DOS-extended programs (they look for DPMI first)
 out=$(run "$bin" WINDOWS.COM)

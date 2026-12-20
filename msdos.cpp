@@ -17972,6 +17972,19 @@ inline void msdos_int_21h_2bh()
 
 inline void msdos_int_21h_2ch()
 {
+	// Programs calibrate delays by counting these calls for a second and
+	// then scale the count by milliseconds in 32 bits (Duke Nukem 3D's
+	// SETUP: count * ms / 1000). Answered at host speed the count is in
+	// the millions and that product overflows into a delay of many
+	// minutes, so let each call take about 10 us, as on a fast 1990s PC.
+	static UINT64 last_2ch = 0;
+	UINT64 now_2ch;
+	while((now_2ch = pit_now()) - last_2ch < 12) {
+		if(is_sse2_ready()) {
+			_mm_pause();
+		}
+	}
+	last_2ch = now_2ch;
 	SYSTEMTIME sTime;
 	
 	MyGetLocalTime(&sTime);

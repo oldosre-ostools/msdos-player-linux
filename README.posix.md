@@ -278,6 +278,13 @@ showing the same memory. CPU writes, DOS file reads and XMS moves into
 the frame therefore reach every slot that holds the page. Without that,
 Master of Magic drew its screens sheared into diagonal strips.
 
+INT 21h AH=2Ch (get time) takes about 10 microseconds per call, as on a
+fast PC of the time, instead of being answered at host speed. Some
+programs count these calls over one second and multiply the count by a
+delay in milliseconds in 32 bits. Millions of calls a second overflow that
+product, and Duke Nukem 3D's SETUP sat at "Using Setup file" for many
+minutes.
+
 ## Not yet available on POSIX
 
 * Serial ports (`SUPPORT_UART`), printers (np21 printer emulation), VDDs.
