@@ -24,6 +24,7 @@ typedef void (*w32_mouse_event_fn)(int relative, double x, double y, int buttons
 typedef int (*w32_mouse_cursor_fn)(double *fx, double *fy);
 void w32_window_set_mouse(w32_mouse_event_fn event, w32_mouse_cursor_fn cursor);
 void w32_console_set_blink_source(const unsigned char *p, unsigned char mask);
+void w32_console_set_palette_source(uint32_t (*fn)(int idx));
 /* MSDOS_WINDOW: mirror the console in a window; close_handler runs when the
    user closes the window */
 void w32_window_startup(void (*close_handler)(void));

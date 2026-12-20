@@ -8,8 +8,10 @@
 
 	  - every code page byte is shown as its glyph, including the VGA
 	    control-range symbols (0x01 = U+263A and so on) and 0x7F;
-	  - colours use the exact CGA/VGA palette in 24-bit colour when the
-	    terminal advertises it (COLORTERM), otherwise the 16 ANSI colours;
+	  - colours are the program's own VGA palette (palette registers and
+	    DAC) in 24-bit colour when the terminal advertises it (COLORTERM),
+	    otherwise the 16 ANSI colours. A palette change applies to cells
+	    written after it; the window repaints in full;
 	  - attribute bit 7 blinks in software when the BIOS blink bit is on
 	    (INT 10h AX=1003h), else it is a bright background, as on VGA.
 
@@ -45,6 +47,10 @@ struct cell {
 	uint16_t attr;
 	uint8_t byte;	/* code page byte for ReadConsoleOutputA */
 	uint8_t flags;
+	/* 24-bit colour: the palette's colours when the cell was written, for
+	   the foreground, the background and the background while attribute
+	   bit 7 blinks (palette registers 0-7) */
+	uint32_t fg_rgb, bg_rgb, bg7_rgb;
 };
 
 /* what is on the terminal (or unknown) */
@@ -153,12 +159,15 @@ static int high_fd(int fd)
 
 static void on_sigwinch(int) { resize_flag = true; if(wake_pipe[1] >= 0) { char c = 'w'; if(write(wake_pipe[1], &c, 1)) {} } }
 
+static inline void paint(struct cell &c);
+
 static void reset_buffer(int w, int h)
 {
 	std::vector<cell> nb(w * h);
 	std::vector<uint8_t> nt(w * h, 0);
 	std::vector<drawn> ns(w * h);
 	cell blank = {' ', cur_attr, ' ', 0};
+	paint(blank);
 	drawn unknown = {0, 0, 0, 0, 0};
 	for(int i = 0; i < w * h; i++) { nb[i] = blank; ns[i] = unknown; }
 	for(int y = 0; y < h && y < height; y++) {
@@ -525,6 +534,13 @@ extern "C" BOOL AllocConsole(void) { return w32_console_open_out() != INVALID_HA
 extern "C" BOOL FreeConsole(void) { w32_console_shutdown(); return TRUE; }
 extern "C" BOOL AttachConsole(DWORD pid) { (void)pid; return AllocConsole(); }
 
+static uint32_t (*palette_src)(int) = NULL;
+
+extern "C" void w32_console_set_palette_source(uint32_t (*fn)(int idx))
+{
+	palette_src = fn;
+}
+
 extern "C" void w32_console_set_blink_source(const unsigned char *p, unsigned char mask)
 {
 	std::lock_guard<std::recursive_mutex> g(con_lock);
@@ -541,6 +557,27 @@ static const uint32_t vga_rgb[16] = {
 	0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
 	0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
 };
+/* the 16 text colours now: the program's palette (VGA palette registers and
+   DAC), or the standard colours before the emulator sets a source */
+static inline uint32_t text_rgb(int i)
+{
+	return palette_src ? palette_src(i & 15) : vga_rgb[i & 15];
+}
+
+static void text_palette(uint32_t pal[16])
+{
+	for(int i = 0; i < 16; i++) pal[i] = text_rgb(i);
+}
+
+/* a cell takes the palette of the moment it is written */
+static inline void paint(cell &c)
+{
+	if(!truecolor) return;
+	c.fg_rgb = text_rgb(c.attr);
+	c.bg_rgb = text_rgb(c.attr >> 4);
+	c.bg7_rgb = text_rgb((c.attr >> 4) & 7);
+}
+
 /* Windows attribute order is B=1 G=2 R=4; ANSI is R=1 G=2 B=4 */
 static const int ansi_of[8] = {0, 4, 2, 6, 1, 5, 3, 7};
 
@@ -561,23 +598,33 @@ static drawn cell_appearance(const cell &c, bool phase_on, bool blink_enabled)
 	else if(g < 0x20 || g == 0x7F) g = dos_control_glyph(g);
 	else if(g == 0xFFFD || (g >= 0xD800 && g <= 0xDFFF)) g = '?';
 	int fg = c.attr & 0x0F, bg = (c.attr >> 4) & 0x0F;
-	if(c.attr & COMMON_LVB_REVERSE_VIDEO) std::swap(fg, bg);
+	uint32_t fg_rgb = c.fg_rgb, bg_rgb = c.bg_rgb;
+	if(c.attr & COMMON_LVB_REVERSE_VIDEO) { std::swap(fg, bg); std::swap(fg_rgb, bg_rgb); }
 	if(blink_enabled && (bg & 8)) {
 		bg &= 7;
-		if(!phase_on) fg = bg;	/* text vanishes in the off phase */
+		if(!(c.attr & COMMON_LVB_REVERSE_VIDEO)) bg_rgb = c.bg7_rgb;
+		if(!phase_on) { fg = bg; fg_rgb = bg_rgb; }	/* text vanishes in the off phase */
 	}
 	d.glyph = g;
-	d.fg = (uint32_t)fg;
-	d.bg = (uint32_t)bg;
+	if(truecolor) {
+		d.fg = 0x1000000u | fg_rgb;
+		d.bg = 0x1000000u | bg_rgb;
+	} else {
+		d.fg = (uint32_t)fg;
+		d.bg = (uint32_t)bg;
+	}
 	d.ul = (c.attr & COMMON_LVB_UNDERSCORE) ? 1 : 0;
 	return d;
 }
 
+/* In 24-bit colour, cells keep the palette's colours from when they were
+   written. A palette change alone repaints nothing on the terminal; cells
+   written after it show the new colours. */
 static void sgr_for(std::string &o, const drawn &d)
 {
 	char b[64];
 	if(truecolor) {
-		uint32_t f = vga_rgb[d.fg], k = vga_rgb[d.bg];
+		uint32_t f = d.fg & 0xFFFFFF, k = d.bg & 0xFFFFFF;
 		snprintf(b, sizeof(b), "\x1b[0;38;2;%u;%u;%u;48;2;%u;%u;%u%sm", f >> 16, (f >> 8) & 255, f & 255, k >> 16, (k >> 8) & 255, k & 255, d.ul ? ";4" : "");
 	} else {
 		int f = ansi_of[d.fg & 7] + ((d.fg & 8) ? 90 : 30);
@@ -715,7 +762,10 @@ static void start_render_thread(void)
 	}).detach();
 }
 
-static inline void mark(int i) { touched[i] = 1; dirty = true; }
+/* a cell was written: show it, in the palette of now */
+static inline void mark(int i) { paint(buf[i]); touched[i] = 1; dirty = true; }
+/* a cell was moved: show it, keeping the colours it was written in */
+static inline void mark_moved(int i) { touched[i] = 1; dirty = true; }
 
 /* ------------------------------------------------------------------------
 	screen buffer API
@@ -740,6 +790,7 @@ static void scroll_up_full(int n, WORD fill_attr)
 	memmove(&buf[0], &buf[n * width], (size_t)(height - n) * width * sizeof(cell));
 	memmove(&touched[0], &touched[n * width], (size_t)(height - n) * width);
 	cell blank = {' ', fill_attr, ' ', 0};
+	paint(blank);
 	for(int i = (height - n) * width; i < height * width; i++) {
 		buf[i] = blank;
 		touched[i] = 1;
@@ -1130,7 +1181,7 @@ extern "C" BOOL ScrollConsoleScreenBufferA(HANDLE h, const SMALL_RECT *scroll, c
 			if(tx < 0 || ty < 0 || tx >= width || ty >= height) continue;
 			if(tx < cl.Left || tx > cl.Right || ty < cl.Top || ty > cl.Bottom) continue;
 			buf[ty * width + tx] = copy[y * width + x];
-			mark(ty * width + tx);
+			mark_moved(ty * width + tx);
 		}
 	}
 	return TRUE;
@@ -2099,6 +2150,7 @@ void w32con_snapshot(con_snapshot &s)
 	s.cursor_visible = cursor_info.bVisible != 0;
 	s.cursor_size = (int)cursor_info.dwSize;
 	s.blink_enabled = blink_src && (*blink_src & blink_mask);
+	text_palette(s.pal);
 	s.title = title;
 }
 

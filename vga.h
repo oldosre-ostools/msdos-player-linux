@@ -71,6 +71,8 @@ bool vga_is_graphics_mode(int mode);
 bool vga_set_mode(int mode, bool clear);
 // back to a text mode (registers of mode 3, display from the console)
 void vga_set_text();
+void vga_text_palette_reset();		// mode 3's palette registers and DAC
+uint32_t vga_text_rgb(int idx);		// attribute index 0-15 to 0xRRGGBB
 bool vga_graphics_active();
 int vga_current_mode();
 void vga_regs_changed();

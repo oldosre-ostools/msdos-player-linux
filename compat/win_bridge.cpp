@@ -28,6 +28,13 @@ extern "C" void w32_console_set_blink_source(const unsigned char *p, unsigned ch
 	blink_mask = mask;
 }
 
+static uint32_t (*palette_src)(int) = NULL;
+
+extern "C" void w32_console_set_palette_source(uint32_t (*fn)(int idx))
+{
+	palette_src = fn;
+}
+
 #ifdef HAVE_SDL2
 
 static bool text_window = false;	/* MSDOS_WINDOW */
@@ -98,6 +105,13 @@ void w32con_snapshot(con_snapshot &s)
 		s.cursor_size = (int)ci.dwSize;
 	}
 	s.blink_enabled = blink_src != NULL && (*blink_src & blink_mask);
+	/* the window shows the program's palette; the console itself keeps its
+	   own colour table */
+	static const uint32_t vga_rgb[16] = {
+		0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+		0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
+	};
+	for(int i = 0; i < 16; i++) s.pal[i] = palette_src ? palette_src(i) : vga_rgb[i];
 	char title[256];
 	DWORD n = GetConsoleTitleA(title, sizeof(title));
 	s.title.assign(title, n);

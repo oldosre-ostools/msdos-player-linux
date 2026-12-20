@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys svga ems clock; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys svga ems clock palette; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -44,6 +44,11 @@ check "INT 16h arrow key" "4800" "$out"
 
 out=$(run --colors --keys '<1200>|\x1b[A' "$bin" COLORS.COM)
 check "VGA brown" "aa5500" "$out"
+
+# 24-bit colour: text takes the VGA palette (palette registers, DAC) of the
+# moment it is written, and keeps it when the palette changes later
+out=$(COLORTERM=truecolor run --colors --keys '<3000>| ' "$bin" PALETTE.COM)
+check "text palette: as each letter was written" "('0000aa', '000000', 0, 'A'), ('ff8200', '000000', 1, 'B'), ('ffffff', '000000', 2, 'C'), ('4182c3', '000000', 3, 'D'), ('0000aa', '000000', 4, 'E'), ('00ff00', '000000', 5, 'F')" "$out"
 
 out=$(run --size 80x60 "$bin" FSTEST.COM)
 check "create file" "created TEST1.TXT" "$out"
@@ -179,6 +184,17 @@ else
 		MSDOS_WINDOW_EVENTS="800:key 5;900:key Down;1000:key Escape;1100:key Return" \
 		timeout 10 "$bin" KEYS.COM </dev/null 2>/dev/null | tr -d '\r' | tail -1)
 	check "text window keys: digit, arrow, Escape, Enter" "0635 5000 011B 1C0D" "$out"
+	# the text window repaints in the palette of now
+	rm -f "$work/frame.bmp"
+	MSDOS_WINDOW=1 SDL_VIDEODRIVER=offscreen MSDOS_WINDOW_DUMP="$work/frame.bmp" \
+		run --timeout 8 --keys '<4000>| ' "$bin" PALETTE.COM >/dev/null
+	out=$(python3 -c '
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+print(" ".join(max(("%02x%02x%02x" % im.getpixel((c * 9 + x, y)) for x in range(9) for y in range(16)), key=lambda v: v != "000000") for c in range(6)))
+' "$work/frame.bmp" 2>&1)
+	check "text window: the palette of now" "00ff00 00ff00 00aa00 00aaaa 00ff00 00ff00" "$out"
 	# SVGA (MSDOS_SVGA): ET4000 banks (3CDh), planar banks, the S3's VESA BIOS
 	# (information, banks through AX=4F05h and the window function, scan line
 	# length, 16 bpp, 8-bit DAC), retrace in 1024x768; each case's text, then

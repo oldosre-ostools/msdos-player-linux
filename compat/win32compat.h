@@ -1919,6 +1919,9 @@ extern "C" {
 char **w32_startup(int argc, char **argv, char **envp);
 /* the console renderer blinks attribute bit 7 while (*p & mask) */
 void w32_console_set_blink_source(const unsigned char *p, unsigned char mask);
+/* text colours: attribute index 0-15 to 0xRRGGBB (the VGA palette registers
+   and DAC); the terminal (24-bit colour) and the window use it */
+void w32_console_set_palette_source(uint32_t (*fn)(int idx));
 /* graphics window for VGA graphics modes (SDL2): the frame source renders
    8-bit pixels and a 256-entry ARGB palette, returning 0 when there is no
    graphics frame. Passing NULL returns to the text display. */

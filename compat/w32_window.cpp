@@ -31,11 +31,6 @@
 #include <thread>
 #include <atomic>
 
-static const uint32_t vga_argb[16] = {
-	0xFF000000, 0xFF0000AA, 0xFF00AA00, 0xFF00AAAA, 0xFFAA0000, 0xFFAA00AA, 0xFFAA5500, 0xFFAAAAAA,
-	0xFF555555, 0xFF5555FF, 0xFF55FF55, 0xFF55FFFF, 0xFFFF5555, 0xFFFF55FF, 0xFFFFFF55, 0xFFFFFFFF,
-};
-
 /* SDL scancode -> (virtual key, set 1 scan code, enhanced) */
 struct keymap { SDL_Scancode sc; WORD vk; WORD scan; bool enh; };
 static const keymap keys[] = {
@@ -237,8 +232,8 @@ static void draw(uint32_t *px, int pitch_px, const con_snapshot &s, bool blink_o
 		for(int col = 0; col < s.w; col++) {
 			uint16_t cell = s.cells[row * s.w + col];
 			uint8_t ch = cell & 0xFF, attr = cell >> 8;
-			uint32_t fg = vga_argb[attr & 15];
-			uint32_t bg = vga_argb[(attr >> 4) & (s.blink_enabled ? 7 : 15)];
+			uint32_t fg = 0xFF000000u | s.pal[attr & 15];
+			uint32_t bg = 0xFF000000u | s.pal[(attr >> 4) & (s.blink_enabled ? 7 : 15)];
 			bool hide = s.blink_enabled && (attr & 0x80) && !blink_on;
 			const uint8_t *glyph = vga_font_8x16 + ch * 16;
 			bool line_char = ch >= 0xC0 && ch <= 0xDF;
@@ -255,7 +250,7 @@ static void draw(uint32_t *px, int pitch_px, const con_snapshot &s, bool blink_o
 		int lines = s.cursor_size >= 100 ? 16 : s.cursor_size > 50 ? 16 * s.cursor_size / 100 : 2;
 		if(lines < 1) lines = 1;
 		uint8_t attr = s.cells[s.cy * s.w + s.cx] >> 8;
-		uint32_t fg = vga_argb[attr & 15];
+		uint32_t fg = 0xFF000000u | s.pal[attr & 15];
 		for(int y = 16 - lines; y < 16 - (lines == 2 ? 1 : 0); y++) {
 			uint32_t *p = px + (s.cy * 16 + y) * pitch_px + s.cx * 9;
 			for(int x = 0; x < 9; x++) p[x] = fg;
@@ -520,6 +515,7 @@ static void window_thread(bool text)
 		bool changed = !have_last || snap.w != last.w || snap.h != last.h || snap.cells != last.cells ||
 			snap.cx != last.cx || snap.cy != last.cy || snap.cursor_visible != last.cursor_visible ||
 			snap.cursor_size != last.cursor_size || snap.blink_enabled != last.blink_enabled ||
+			memcmp(snap.pal, last.pal, sizeof(snap.pal)) != 0 ||	/* a palette change repaints */
 			blink != last_blink || cursor != last_cursor || cfx != last_cfx || cfy != last_cfy;
 		if(!changed) continue;
 		if(tex_graphics || snap.w * 9 != tex_w || snap.h * 16 != tex_h) {

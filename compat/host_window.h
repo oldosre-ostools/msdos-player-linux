@@ -24,6 +24,7 @@ struct con_snapshot {
 	bool cursor_visible = true;
 	int cursor_size = 25;
 	bool blink_enabled = false;
+	uint32_t pal[16] = {};		/* 0xRRGGBB per attribute index */
 	std::string title;
 };
 

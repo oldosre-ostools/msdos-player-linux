@@ -518,6 +518,24 @@ void vga_set_text()
 	vga_win_lo = vga_win_size = 0;
 }
 
+// A text mode set reloads the palette, as the BIOS does unless default
+// palette loading is off (INT 10h AX=1201h BL=31h, 0040:0089h bit 3).
+void vga_text_palette_reset()
+{
+	const vga_mode_regs *m = find_mode(3);
+	memcpy(vga_attrib_regs, m->actl, 20);
+	vga_attrib_regs[0x14] = 0;
+	memset(vga_dac_regs, 0, sizeof(vga_dac_regs));
+	memcpy(vga_dac_regs, m->dac, m->dac_size);
+	if(m->dac_size == 64 * 3) {
+		for(int i = 64 * 3; i < 0x300; i++) {
+			vga_dac_regs[i] = m->dac[i % (64 * 3)];
+		}
+	}
+	vga_pixel_mask = 0xff;
+	vga_dac_8bit = false;
+}
+
 bool vga_graphics_active()
 {
 	return model != 0;
@@ -675,6 +693,13 @@ static inline uint8_t attr_color(uint8_t pix)
 		idx = pal & 0x3f;
 	}
 	return (idx | ((ac[0x14] & 0x0c) << 4)) & vga_pixel_mask;
+}
+
+// text modes: the colour of attribute index 0-15 (0xRRGGBB), through the
+// attribute controller's palette registers and the DAC like any pixel
+uint32_t vga_text_rgb(int idx)
+{
+	return dac_argb(attr_color((uint8_t)(idx & 0x0f))) & 0xffffff;
 }
 
 static int render_cga(uint32_t *px, int max_w, int max_h, int *w, int *h, const uint32_t *pal)

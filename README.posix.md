@@ -27,9 +27,20 @@ alone.
 * Every code page byte is shown as its PC glyph, including the control range
   (`0x01` ☺, `0x03` ♥, `0x10` ►, … `0x1F` ▼) and `0x7F` ⌂. Use a font with
   good Unicode coverage (DejaVu Sans Mono, Cascadia, Iosevka, …).
-* Colours use the exact VGA palette in 24-bit colour when `COLORTERM` is
-  `truecolor`/`24bit`, otherwise the 16 ANSI colours. `MSDOS_COLORS=16`
-  forces ANSI colours, `MSDOS_COLORS=256` forces 24-bit.
+* Colours are 24-bit when `COLORTERM` is `truecolor`/`24bit`, otherwise
+  the 16 ANSI colours. `MSDOS_COLORS=16` forces ANSI colours,
+  `MSDOS_COLORS=256` forces 24-bit.
+
+  In 24-bit colour, text follows the program's VGA palette as hardware
+  does: attribute colour index, then the attribute controller's palette
+  registers (with colour select and mode control bit 7), then the DAC. Mode
+  3 starts with palette registers 0-5, 14h, 7, 38h-3Fh into the standard
+  64-colour DAC. Palette changes (INT 10h AH=10h, ports 3C0h and 3C9h) apply
+  to text written after them. What is already on the terminal keeps its
+  colours rather than repainting everything. The window (`MSDOS_WINDOW=1`)
+  repaints at once in the new palette. Setting a text mode restores the
+  default palette unless default palette loading is off (INT 10h AX=1201h
+  BL=31h).
 * Attribute bit 7 blinks (the VGA default) until a program selects bright
   backgrounds with `INT 10h AX=1003h BL=0`.
 * Keyboard: keys arrive as Win32-style key events with PC scan codes. In

@@ -1486,6 +1486,7 @@ static BYTE *get_virtual_memory(UINT32 byteaddress)
 #endif
 
 void vram_flush();
+void text_palette_changing();
 
 // read accessors
 UINT32 read_byte(UINT32 byteaddress)
@@ -2272,6 +2273,16 @@ void vram_flush()
 		MyWriteConsoleOutputCharAttrA(hConOut, scr_char, scr_attr, vram_length, vram_coord);
 		vram_length = vram_last_length = 0;
 		LeaveCriticalSection(&vram_crit_sect);
+	}
+}
+
+// Text written to the screen takes the palette of the moment it is written
+// (24-bit terminals), so text not yet passed to the console goes out before
+// the palette changes.
+void text_palette_changing()
+{
+	if(!vga_graphics_active()) {
+		vram_flush();
 	}
 }
 
@@ -12587,6 +12598,10 @@ inline void pcbios_int_10h_00h()
 		return;
 	}
 	pcbios_leave_graphics_mode();
+	if(!(mem[0x489] & 0x08)) {
+		text_palette_changing();
+		vga_text_palette_reset();
+	}
 	if(CPU_AL & 0x80) {
 		mem[0x487] |= 0x80;
 	} else {
@@ -13082,6 +13097,7 @@ inline void pcbios_int_10h_0fh()
 
 inline void pcbios_int_10h_10h()
 {
+	text_palette_changing();
 	switch(CPU_AL) {
 	case 0x00:
 		vga_attrib_regs[CPU_BL & 31] = CPU_BH;
@@ -13333,6 +13349,13 @@ inline void pcbios_int_10h_12h()
 		}
 		mem[0x489] = (mem[0x489] & ~0x90) | modebits;
 		CPU_AL = 0x12; // success
+		break;
+	case 0x31:
+		// default palette loading on mode set: AL=0 on, AL=1 off
+		if(CPU_AL <= 1) {
+			mem[0x489] = (mem[0x489] & ~0x08) | (CPU_AL << 3);
+			CPU_AL = 0x12; // success
+		}
 		break;
 	}
 }
@@ -27154,10 +27177,13 @@ int msdos_init(int argc, char *argv[], char *envp[], int standard_env, int msdos
 #ifdef _WIN32
 	*(UINT8  *)(mem + 0x465) = 0x09;
 	w32_console_set_blink_source(mem + 0x465, 0x20);	// for the window
+	w32_console_set_palette_source(vga_text_rgb);	// for the window
 #else
 	// the POSIX console renders blinking, so start like a VGA BIOS in mode 3
 	*(UINT8  *)(mem + 0x465) = 0x29;
 	w32_console_set_blink_source(mem + 0x465, 0x20);
+	// text in the program's palette (24-bit terminals and the window)
+	w32_console_set_palette_source(vga_text_rgb);
 #endif
 	*(UINT32 *)(mem + 0x46c) = get_ticks_since_midnight();
 	*(UINT16 *)(mem + 0x472) = 0x4321; // preserve memory in cpu reset
@@ -31255,6 +31281,7 @@ void write_io_byte(UINT32 addr, UINT8 val)
 		pio_write(2, addr, val);
 		break;
 	case 0x3c0:
+		text_palette_changing();
 		vga_write_attrib(val);
 		break;
 	case 0x3c2:
@@ -31267,12 +31294,14 @@ void write_io_byte(UINT32 addr, UINT8 val)
 		vga_write_seq_data(val);
 		break;
 	case 0x3c6:
+		text_palette_changing();
 		vga_write_pixel_mask(val);
 		break;
 	case 0x3c7: case 0x3c8:
 		vga_write_dac_addr(addr, val);
 		break;
 	case 0x3c9:
+		text_palette_changing();
 		vga_write_dac_data(val);
 		break;
 	case 0x3ce:
