@@ -47,6 +47,20 @@ set_property(CACHE MSDOS_WINDOW PROPERTY STRINGS AUTO ON OFF)
 option(MSDOS_DEBUGGER "Build with the built-in debugger" OFF)
 option(MSDOS_DEBUG_LOG "Build with the debug log" OFF)
 
+# Speed. The CPU cores are interpreters, so the compiler matters: link-time
+# optimisation lets it inline across files, and profile-guided optimisation
+# lays out the instruction handlers by how often a real run uses them.
+# tools/pgo-build.sh runs the whole GENERATE, train, USE cycle.
+option(MSDOS_LTO "Release builds: link-time optimisation where the compiler supports it" ON)
+set(MSDOS_PGO OFF CACHE STRING
+	"Profile-guided optimisation: OFF, GENERATE (instrumented build to train) or USE (build from the training profile)")
+set_property(CACHE MSDOS_PGO PROPERTY STRINGS OFF GENERATE USE)
+set(MSDOS_PGO_DIR "${CMAKE_BINARY_DIR}/pgo" CACHE PATH
+	"Profile-guided optimisation: where training writes the profile and USE reads it")
+if(NOT MSDOS_PGO MATCHES "^(OFF|GENERATE|USE)$")
+	message(FATAL_ERROR "MSDOS_PGO must be OFF, GENERATE or USE, not '${MSDOS_PGO}'")
+endif()
+
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
@@ -112,7 +126,7 @@ else()
 	# MinGW's CRT only provides the MBCS _tcs* functions through this mapping
 	target_compile_definitions(msdos_options INTERFACE _MT _MB_MAP_DIRECT)
 	target_compile_options(msdos_options INTERFACE
-		-fno-strict-aliasing -fno-omit-frame-pointer
+		-fno-strict-aliasing
 		$<$<COMPILE_LANGUAGE:CXX>:-fpermissive>
 		-Wall -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-function
 		-Wno-sign-compare -Wno-multichar -Wno-unknown-pragmas -Wno-parentheses
@@ -123,6 +137,60 @@ else()
 		target_compile_options(msdos_options INTERFACE -Wno-unknown-warning-option)
 	endif()
 endif()
+
+# link-time optimisation (Release-type builds; PGO with MSVC needs it anyway)
+if(MSDOS_LTO OR (MSVC AND NOT MSDOS_PGO STREQUAL "OFF"))
+	include(CheckIPOSupported)
+	check_ipo_supported(RESULT _ipo OUTPUT _ipo_why LANGUAGES C CXX)
+	if(_ipo)
+		set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+		set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+		set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_MINSIZEREL ON)
+		if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+			add_link_options($<$<NOT:$<CONFIG:Debug>>:-flto=auto>)	# LTO in parallel
+		endif()
+	else()
+		message(STATUS "Link-time optimisation not available: ${_ipo_why}")
+	endif()
+endif()
+
+# profile-guided optimisation, per executable: each one is trained and
+# optimised from its own profile, in MSDOS_PGO_DIR/<name>
+function(msdos_pgo name)
+	set(_dir "${MSDOS_PGO_DIR}/${name}")
+	# MSVC: a trained program writes <name>!N.pgc next to itself, and
+	# /USEPROFILE merges those found beside the .pgd: keep the .pgd there
+	set(_pgd "$<TARGET_FILE_DIR:${name}>/${name}.pgd")
+	if(MSDOS_PGO STREQUAL "GENERATE")
+		if(NOT MSVC)
+			file(MAKE_DIRECTORY "${_dir}")
+		endif()
+		if(MSVC)
+			target_link_options(${name} PRIVATE /LTCG "/GENPROFILE:PGD=${_pgd}")
+		elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+			target_compile_options(${name} PRIVATE "-fprofile-generate=${_dir}")
+			target_link_options(${name} PRIVATE "-fprofile-generate=${_dir}")
+		else()
+			# the emulator has threads: keep the counters atomic
+			target_compile_options(${name} PRIVATE "-fprofile-generate=${_dir}" -fprofile-update=prefer-atomic)
+			target_link_options(${name} PRIVATE "-fprofile-generate=${_dir}")
+		endif()
+	elseif(MSDOS_PGO STREQUAL "USE")
+		if(MSVC)
+			target_link_options(${name} PRIVATE /LTCG "/USEPROFILE:PGD=${_pgd}")
+		elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+			# llvm-profdata merge -o <dir>/<name>.profdata <dir>/*.profraw
+			target_compile_options(${name} PRIVATE "-fprofile-use=${_dir}/${name}.profdata"
+				-Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date)
+			target_link_options(${name} PRIVATE "-fprofile-use=${_dir}/${name}.profdata")
+		else()
+			# code the training did not reach is still optimised normally
+			target_compile_options(${name} PRIVATE "-fprofile-use=${_dir}" -fprofile-partial-training
+				-Wno-missing-profile)
+			target_link_options(${name} PRIVATE "-fprofile-use=${_dir}")
+		endif()
+	endif()
+endfunction()
 
 # ---------------------------------------------------------------------------
 # platform layer
@@ -279,6 +347,7 @@ function(msdos_add_executable name)
 		target_sources(${name} PRIVATE ${MSDOS_PRINT_SOURCES} ${MSDOS_MANIFEST})
 	endif()
 	install(TARGETS ${name} RUNTIME DESTINATION bin)
+	msdos_pgo(${name})
 	# SDL2 as a DLL: put it next to the programs
 	if(MSDOS_WIN32 AND MSDOS_SDL2_TARGET STREQUAL "SDL2::SDL2")
 		add_custom_command(TARGET ${name} POST_BUILD

@@ -117,3 +117,45 @@ On POSIX, `ctest` runs DOS test programs in a pseudo-terminal and checks
 the screen (needs `nasm`, and Python with `pip install pyte`):
 
     ctest --test-dir build --output-on-failure
+
+## Faster builds: LTO and PGO
+
+The CPU cores are interpreters, so how the compiler lays out their
+instruction handlers matters a lot.
+
+* **Link-time optimisation** (`MSDOS_LTO`, on by default) is used in
+  Release builds whenever the compiler supports it.
+* **Profile-guided optimisation** (`MSDOS_PGO`) builds the programs with
+  counters, runs them on real work, and then builds them again using the
+  counts. On a CPU-bound benchmark (`tests/posix/bench.asm`) it made
+  `msdos_ia32` about 30% faster with GCC and `msdos_i486` 75% faster with
+  Clang.
+
+With GCC or Clang, `tools/pgo-build.sh` does all three steps in one build
+directory:
+
+    tools/pgo-build.sh build-pgo                        # GCC
+    tools/pgo-build.sh build-pgo -G Ninja \
+        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+Training runs the benchmark and the test suite (nasm, python3, pyte,
+Pillow) on each program. The programs and games you actually run train it
+best. Put them in `PGO_TRAIN`, a command run once per program with the
+program's path as `$0`:
+
+    PGO_TRAIN='cd ~/dos/duke && timeout 60 "$0" -x DUKE3D.EXE' tools/pgo-build.sh
+
+`PGO_SUITE=0` skips the test suite. Clang needs its profile runtime
+(Debian/Ubuntu: `libclang-rt-<version>-dev`) and `llvm-profdata`.
+
+With Visual C++, do the steps yourself in a Developer Command Prompt,
+which puts the profiling runtime (`pgort140.dll`) on the path:
+
+    cmake --preset vs-x64 -B build\vs-x64-pgo -DMSDOS_PGO=GENERATE
+    cmake --build build\vs-x64-pgo --config Release
+    rem run the programs from build\vs-x64-pgo\bin\Release on real work
+    cmake -B build\vs-x64-pgo -DMSDOS_PGO=USE
+    cmake --build build\vs-x64-pgo --config Release
+
+Each program keeps its training data (`.pgd`, `.pgc`) next to itself.
+Training again means starting over from `MSDOS_PGO=GENERATE`.
