@@ -84,6 +84,52 @@ void MEMCALL cpu_vmemorywrite_commit_d(UINT32 paddr[2], UINT remain, UINT32 data
 PF_UINT8 MEMCALL cpu_codefetch(UINT32 offset);
 PF_UINT16 MEMCALL cpu_codefetch_w(UINT32 offset);
 PF_UINT32 MEMCALL cpu_codefetch_d(UINT32 offset);
+
+/* Without paging, the instruction decoder reads code through a host
+   pointer to the linear page it runs from (cpu_mem.cpp fills it in on a
+   miss, when the page is plain memory): the common case is checked here,
+   inline, and only a miss calls cpu_codefetch*(). */
+extern UINT32 ia32_fetch_lpage;		/* linear page, ~0: none */
+extern UINT8 *ia32_fetch_host;		/* host pointer to that page */
+extern UINT32 codefetch_address;	/* physical, for CPU_PREV_PC */
+void ia32_fetch_flush(void);
+
+#define	IA32_FETCH_HIT(eip, laddr, n, lim) \
+	(((laddr) >> 12) == ia32_fetch_lpage && ((laddr) & 0xfff) <= (UINT32)(0x1000 - (n)) && \
+	 (!CPU_STAT_PM || (eip) <= (lim)))
+
+STATIC_INLINE UINT8
+cpu_codefetch_fast(UINT32 eip)
+{
+	UINT32 laddr = CPU_CS_DESC.u.seg.segbase + eip;
+	if (IA32_FETCH_HIT(eip, laddr, 1, CPU_CS_DESC.u.seg.limit)) {
+		codefetch_address = laddr & CPU_ADRSMASK;
+		return ia32_fetch_host[laddr & 0xfff];
+	}
+	return cpu_codefetch(eip);
+}
+
+STATIC_INLINE UINT16
+cpu_codefetch_w_fast(UINT32 eip)
+{
+	UINT32 laddr = CPU_CS_DESC.u.seg.segbase + eip;
+	if (IA32_FETCH_HIT(eip, laddr, 2, CPU_CS_DESC.u.seg.limit - 1)) {
+		const UINT8 *p = ia32_fetch_host + (laddr & 0xfff);
+		return p[0] | (p[1] << 8);
+	}
+	return cpu_codefetch_w(eip);
+}
+
+STATIC_INLINE UINT32
+cpu_codefetch_d_fast(UINT32 eip)
+{
+	UINT32 laddr = CPU_CS_DESC.u.seg.segbase + eip;
+	if (IA32_FETCH_HIT(eip, laddr, 4, CPU_CS_DESC.u.seg.limit - 3)) {
+		const UINT8 *p = ia32_fetch_host + (laddr & 0xfff);
+		return p[0] | (p[1] << 8) | (p[2] << 16) | ((UINT32)p[3] << 24);
+	}
+	return cpu_codefetch_d(eip);
+}
 #if defined(USE_CPU_MODRMPREFETCH)
 PF_UINT8 MEMCALL cpu_opcodefetch(UINT32 offset);
 #endif

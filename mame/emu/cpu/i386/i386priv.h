@@ -876,7 +876,57 @@ INLINE void NEAR_BRANCH(INT32 offs)
 	m_pc += offs;
 }
 
-INLINE UINT8 FETCH()
+/* code fetch cache: the linear page code runs from, and a host pointer to
+   it (NULL: not plain memory, every fetch takes the slow path). Valid for
+   the CR0 and privilege level it was made with; paging flushes, the A20
+   gate and memory map changes forget it. */
+static UINT32 m_fetch_page = 0xffffffff, m_fetch_cr0, m_fetch_cpl;
+static UINT8 *m_fetch_host = NULL;
+
+INLINE void fetch_flush(void)
+{
+	m_fetch_page = 0xffffffff;
+}
+
+#if defined(_MSC_VER)
+static __declspec(noinline) void fetch_refill(void)
+#else
+static __attribute__((noinline)) void fetch_refill(void)
+#endif
+{
+	UINT32 address = m_pc & ~0xfff, error;
+	m_fetch_page = 0xffffffff;
+	if(!translate_address(m_CPL, TR_FETCH, &address, &error))
+		return;		/* the slow path raises the fault */
+	m_fetch_host = code_page_ptr(address & m_a20_mask);
+	m_fetch_page = m_pc >> 12;
+	m_fetch_cr0 = m_cr[0];
+	m_fetch_cpl = m_CPL;
+}
+
+/* host pointer to the code at m_pc, good for n bytes, or NULL */
+INLINE UINT8 *fetch_ptr(int n)
+{
+#ifdef DEBUG_MISSING_OPCODE
+	return NULL;
+#else
+	if((m_pc >> 12) != m_fetch_page || m_cr[0] != m_fetch_cr0 || m_CPL != m_fetch_cpl)
+		fetch_refill();
+	if(m_fetch_host == NULL || (m_pc >> 12) != m_fetch_page || (m_pc & 0xfff) > (UINT32)(0x1000 - n))
+		return NULL;
+	return m_fetch_host + (m_pc & 0xfff);
+#endif
+}
+
+/* the slow paths (translation, faults, special memory) stay out of line,
+   so the fast path carries none of their stack set-up */
+#if defined(_MSC_VER)
+#define FETCH_SLOW static __declspec(noinline)
+#else
+#define FETCH_SLOW static __attribute__((noinline))
+#endif
+
+FETCH_SLOW UINT8 FETCH_slow(void)
 {
 	UINT8 value;
 	UINT32 address = m_pc, error;
@@ -893,7 +943,19 @@ INLINE UINT8 FETCH()
 	m_pc++;
 	return value;
 }
-INLINE UINT16 FETCH16()
+
+INLINE UINT8 FETCH()
+{
+	UINT8 *p = fetch_ptr(1);
+	if(p) {
+		m_eip++;
+		m_pc++;
+		return *p;
+	}
+	return FETCH_slow();
+}
+
+FETCH_SLOW UINT16 FETCH16_slow(void)
 {
 	UINT16 value;
 	UINT32 address = m_pc, error;
@@ -911,7 +973,19 @@ INLINE UINT16 FETCH16()
 	}
 	return value;
 }
-INLINE UINT32 FETCH32()
+
+INLINE UINT16 FETCH16()
+{
+	UINT8 *p = fetch_ptr(2);
+	if(p) {
+		m_eip += 2;
+		m_pc += 2;
+		return p[0] | (p[1] << 8);
+	}
+	return FETCH16_slow();
+}
+
+FETCH_SLOW UINT32 FETCH32_slow(void)
 {
 	UINT32 value;
 	UINT32 address = m_pc, error;
@@ -935,6 +1009,17 @@ INLINE UINT32 FETCH32()
 		m_pc += 4;
 	}
 	return value;
+}
+
+INLINE UINT32 FETCH32()
+{
+	UINT8 *p = fetch_ptr(4);
+	if(p) {
+		m_eip += 4;
+		m_pc += 4;
+		return p[0] | (p[1] << 8) | (p[2] << 16) | ((UINT32)p[3] << 24);
+	}
+	return FETCH32_slow();
 }
 
 INLINE UINT8 READ8(UINT32 ea)

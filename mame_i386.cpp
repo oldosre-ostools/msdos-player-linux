@@ -586,7 +586,13 @@ typedef signed __int64      int_fast64_t;
 #endif
 
 #include "mame/emu/cpu/i386/i386.c"
+#define VTLB_FLUSH_HOOK fetch_flush	// paging changed: forget the code page
 #include "mame/emu/cpu/vtlb.c"
+
+void cpu_fetch_flush()
+{
+	fetch_flush();
+}
 
 #undef CPU_INIT
 #undef CPU_RESET

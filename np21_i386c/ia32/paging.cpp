@@ -1554,6 +1554,7 @@ tlb_init(void)
 {
 	memset(tlb, 0, sizeof(tlb));
 	tlb_update_access_flags();
+	ia32_fetch_flush();	/* the decoder's code page (A20 gate, resets) */
 #if IA32_MEMORY_FAST_PATH
 	codefetch_cache_invalidate();
 #endif
@@ -1568,6 +1569,7 @@ tlb_flush()
 
 	/* Keep the precomputed CR0.WP-dependent write flag synchronized. */
 	tlb_update_access_flags();
+	ia32_fetch_flush();
 
 #if IA32_MEMORY_FAST_PATH
 	codefetch_cache_invalidate();

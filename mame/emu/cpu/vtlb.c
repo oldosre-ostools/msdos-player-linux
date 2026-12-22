@@ -276,6 +276,9 @@ void vtlb_flush_dynamic(vtlb_state *vtlb)
 {
 	int liveindex;
 
+#ifdef VTLB_FLUSH_HOOK
+	VTLB_FLUSH_HOOK();
+#endif
 //	if (PRINTF_TLB)
 //		printf("vtlb_flush_dynamic\n");
 
@@ -297,6 +300,9 @@ void vtlb_flush_dynamic(vtlb_state *vtlb)
 
 void vtlb_flush_address(vtlb_state *vtlb, offs_t address)
 {
+#ifdef VTLB_FLUSH_HOOK
+	VTLB_FLUSH_HOOK();
+#endif
 	offs_t tableindex = address >> vtlb->pageshift;
 
 //	if (PRINTF_TLB)

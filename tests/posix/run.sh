@@ -13,7 +13,7 @@ python3 -c 'import pyte' 2>/dev/null || { echo "SKIP: python3 module pyte not in
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys svga ems clock palette; do
+for f in hello colors fstest scroll int9c int9 poll16 pit m12 m13 modex spk opl sb dac bang winexec mouse windows dmapage font xms keys svga ems clock palette codepage; do
 	nasm -f bin -o "$work/$(echo $f | tr a-z A-Z).COM" "$here/$f.asm"
 done
 cd "$work"
@@ -143,6 +143,11 @@ check "no SVGA by default: no VESA BIOS" "no VESA BIOS" "$out"
 # writes and for DOS reads into the page frame (Master of Magic)
 out=$(run "$bin" -x EMS.COM)
 check "EMS: aliased pages stay the same memory" "cpu ok, dos ok" "$out"
+
+# code is fetched through a pointer to its page: self-modifying code,
+# paging changes and code that remaps its own page must all be seen
+out=$(run "$bin" CODEPAGE.COM)
+check "code fetch: self-modifying code and paging" "smc ok, paging ok" "$out"
 
 # INT 21h AH=2Ch is not answered at host speed, or delay loops calibrated
 # on it overflow (Duke Nukem 3D's SETUP hung for many minutes)

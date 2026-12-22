@@ -588,3 +588,10 @@ UINT32 CPU_GET_NEXT_PC()
 	return CPU_TRANS_PAGING_ADDR(sdp->u.seg.segbase + CPU_EIP);
 }
 #endif
+
+void ia32_fetch_flush(void);
+
+void cpu_fetch_flush()
+{
+	ia32_fetch_flush();
+}

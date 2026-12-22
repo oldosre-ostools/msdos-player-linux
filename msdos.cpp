@@ -1419,6 +1419,36 @@ bool in_iret_table(int num)
 #undef LITTLEENDIAN
 #endif
 
+// Instruction fetch reads code through a host pointer to the page it runs
+// from, when that page is plain memory: the bytes come straight from mem[],
+// so code that rewrites itself is still read as written. Pages that need
+// read_byte()'s handling (the VGA window, the linear frame buffer, beyond
+// MAX_MEM) return NULL and keep the slow path.
+static inline UINT8 *code_page_ptr(UINT32 page)
+{
+#if defined(USE_DEBUGGER)
+	return NULL;	// read breakpoints see every fetch
+#else
+	if(page > MAX_MEM - 0x1000 || MAX_MEM < 0x1000) {
+		return NULL;
+	}
+	if(page + 0x1000 > vga_win_lo && page < vga_win_lo + vga_win_size) {
+		return NULL;
+	}
+	if(page + 0x1000 > vga_lfb_base && page < vga_lfb_base + vga_lfb_size) {
+		return NULL;
+	}
+	return mem + page;
+#endif
+}
+
+void cpu_fetch_flush();	// the memory map changed: forget the code page
+
+UINT8 *msdos_code_page_ptr(UINT32 page)	// for the IA-32 core's own files
+{
+	return code_page_ptr(page);
+}
+
 #if defined(HAS_IA32)
 	UINT32 msdos_int6h_eip;
 	#include "np21_i386.cpp"

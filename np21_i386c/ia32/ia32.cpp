@@ -125,6 +125,7 @@ change_pg(BOOL onoff)
 	}
 
 	CPU_STAT_PAGING = onoff;
+	ia32_fetch_flush();	/* linear addresses now mean something else */
 #else
 	if (onoff) {
 		ia32_panic("Paging-Mode: not supported in this build!");

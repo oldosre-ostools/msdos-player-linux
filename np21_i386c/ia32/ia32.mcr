@@ -137,7 +137,7 @@ do { \
 
 #define	GET_PCBYTE(v) \
 do { \
-	(v) = cpu_codefetch(CPU_EIP); \
+	(v) = cpu_codefetch_fast(CPU_EIP); \
 	_ADD_EIP(1); \
 } while (/*CONSTCOND*/ 0)
 
@@ -147,7 +147,7 @@ do { \
 	if (opCache) { \
 		(v) = opCache >> 8; \
 	} else { \
-		(v) = cpu_codefetch(CPU_EIP); \
+		(v) = cpu_codefetch_fast(CPU_EIP); \
 	} \
 	_ADD_EIP(1); \
 } while (/*CONSTCOND*/ 0)
@@ -157,31 +157,31 @@ do { \
 
 #define	GET_PCBYTES(v) \
 do { \
-	(v) = __CBW(cpu_codefetch(CPU_EIP)); \
+	(v) = __CBW(cpu_codefetch_fast(CPU_EIP)); \
 	_ADD_EIP(1); \
 } while (/*CONSTCOND*/ 0)
 
 #define	GET_PCBYTESD(v) \
 do { \
-	(v) = __CBD(cpu_codefetch(CPU_EIP)); \
+	(v) = __CBD(cpu_codefetch_fast(CPU_EIP)); \
 	_ADD_EIP(1); \
 } while (/*CONSTCOND*/ 0)
 
 #define	GET_PCWORD(v) \
 do { \
-	(v) = cpu_codefetch_w(CPU_EIP); \
+	(v) = cpu_codefetch_w_fast(CPU_EIP); \
 	_ADD_EIP(2); \
 } while (/*CONSTCOND*/ 0)
 
 #define	GET_PCWORDS(v) \
 do { \
-	(v) = __CWDE(cpu_codefetch_w(CPU_EIP)); \
+	(v) = __CWDE(cpu_codefetch_w_fast(CPU_EIP)); \
 	_ADD_EIP(2); \
 } while (/*CONSTCOND*/ 0)
 
 #define	GET_PCDWORD(v) \
 do { \
-	(v) = cpu_codefetch_d(CPU_EIP); \
+	(v) = cpu_codefetch_d_fast(CPU_EIP); \
 	_ADD_EIP(4); \
 } while (/*CONSTCOND*/ 0)
 

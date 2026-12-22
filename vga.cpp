@@ -19,6 +19,7 @@ extern uint8_t vga_pixel_mask;
 extern uint8_t vga_ctrl;
 
 uint32_t vga_win_lo = 0, vga_win_size = 0;
+void cpu_fetch_flush();	// msdos.cpp: code is read through a page pointer
 
 // video memory: one buffer, interleaved by plane (byte = offset * 4 + plane),
 // as on the SVGA chips, so that in their 256-colour and direct-colour modes
@@ -180,6 +181,7 @@ void vga_svga_init(const char *chip, int mem_kb, bool lfb)
 		if(lfb) {
 			vga_lfb_base = VGA_LFB_BASE;
 			vga_lfb_size = vga_vram_size;
+			cpu_fetch_flush();
 		}
 	} else if(vga_svga == SVGA_ET4000) {
 		crtc_ext[0x37] = (vga_vram_size >= 0x100000) ? 0x0f : 0x0b;	// memory configuration
@@ -390,20 +392,25 @@ void vga_init()
 	cur_regs = find_mode(3);
 	load_regs(cur_regs, true);
 	vga_win_lo = vga_win_size = 0;
+	cpu_fetch_flush();
 }
 
 void vga_regs_changed()
 {
 	// the CPU window follows the graphics controller's memory map select
+	uint32_t lo = vga_win_lo, size = vga_win_size;
 	if(model < 2) {
 		vga_win_lo = vga_win_size = 0;
-		return;
+	} else {
+		switch((vga_gfx_regs[6] >> 2) & 3) {
+		case 0: vga_win_lo = 0xa0000; vga_win_size = 0x20000; break;
+		case 1: vga_win_lo = 0xa0000; vga_win_size = 0x10000; break;
+		case 2: vga_win_lo = 0xb0000; vga_win_size = 0x08000; break;
+		case 3: vga_win_lo = 0xb8000; vga_win_size = 0x08000; break;
+		}
 	}
-	switch((vga_gfx_regs[6] >> 2) & 3) {
-	case 0: vga_win_lo = 0xa0000; vga_win_size = 0x20000; break;
-	case 1: vga_win_lo = 0xa0000; vga_win_size = 0x10000; break;
-	case 2: vga_win_lo = 0xb0000; vga_win_size = 0x08000; break;
-	case 3: vga_win_lo = 0xb8000; vga_win_size = 0x08000; break;
+	if(vga_win_lo != lo || vga_win_size != size) {
+		cpu_fetch_flush();	// memory there is no longer what it was
 	}
 }
 

@@ -382,17 +382,67 @@ exc:
 
 /*
  * code fetch
+ *
+ * Without paging (real mode, and protected mode with paging off, as most
+ * DOS extenders run), code is read through a host pointer to its physical
+ * page when that page is plain memory; with paging on, the TLB's own code
+ * fetch cache does the same. The pointer reads live memory, so code that
+ * rewrites itself is seen. Only the memory map can change what a physical
+ * page is (msdos.cpp calls ia32_fetch_flush()); the A20 gate changes the
+ * physical address itself.
  */
+UINT8 *msdos_code_page_ptr(UINT32 page);	/* NULL: not plain memory */
+
+/* the linear page the decoder reads code from directly (cpu_mem.h); keyed
+   by linear address, so emptied when paging is switched (change_pg), the
+   TLB is reset (as by the A20 gate), and the memory map changes */
+UINT32 ia32_fetch_lpage = 0xffffffff;
+UINT8 *ia32_fetch_host;
+
+void
+ia32_fetch_flush(void)
+{
+	ia32_fetch_lpage = 0xffffffff;
+}
+
+/* host pointer to n code bytes at linear address laddr, or NULL; also
+   makes laddr's page the one cpu_codefetch_fast() reads from */
+static inline UINT8 *
+fetch_ptr(UINT32 laddr, int n)
+{
+	UINT8 *host;
+
+	if (CPU_STAT_PAGING)
+		return NULL;
+	if ((laddr >> 12) != ia32_fetch_lpage) {
+		host = msdos_code_page_ptr((laddr & CPU_ADRSMASK) & ~0xfff);
+		if (host == NULL)
+			return NULL;
+		ia32_fetch_host = host;
+		ia32_fetch_lpage = laddr >> 12;
+	}
+	if ((laddr & 0xfff) > (UINT32)(0x1000 - n))
+		return NULL;
+	return ia32_fetch_host + (laddr & 0xfff);
+}
+
 PF_UINT8 MEMCALL
 cpu_codefetch(UINT32 offset)
 {
 	const int ucrw = CPU_PAGE_READ_CODE | CPU_STAT_USER_MODE;
 	descriptor_t *sdp;
 	UINT32 addr;
+	UINT8 *p;
 
 	sdp = &CPU_CS_DESC;
 	addr = sdp->u.seg.segbase + offset;
 
+	if (!CPU_STAT_PM || offset <= sdp->u.seg.limit) {
+		if ((p = fetch_ptr(addr, 1)) != NULL) {
+			codefetch_address = addr & CPU_ADRSMASK;
+			return *p;
+		}
+	}
 	if (!CPU_STAT_PM)
 		return cpu_memoryread_codefetch(addr);
 	if (offset <= sdp->u.seg.limit)
@@ -412,6 +462,11 @@ cpu_codefetch_w(UINT32 offset)
 	sdp = &CPU_CS_DESC;
 	addr = sdp->u.seg.segbase + offset;
 
+	if (!CPU_STAT_PM || offset <= sdp->u.seg.limit - 1) {
+		UINT8 *p = fetch_ptr(addr, 2);
+		if (p != NULL)
+			return p[0] | (p[1] << 8);
+	}
 	if (!CPU_STAT_PM)
 		return cpu_memoryread_w_codefetch(addr);
 	if (offset <= sdp->u.seg.limit - 1)
@@ -431,6 +486,11 @@ cpu_codefetch_d(UINT32 offset)
 	sdp = &CPU_CS_DESC;
 	addr = sdp->u.seg.segbase + offset;
 
+	if (!CPU_STAT_PM || offset <= sdp->u.seg.limit - 3) {
+		UINT8 *p = fetch_ptr(addr, 4);
+		if (p != NULL)
+			return p[0] | (p[1] << 8) | (p[2] << 16) | ((UINT32)p[3] << 24);
+	}
 	if (!CPU_STAT_PM)
 		return cpu_memoryread_d_codefetch(addr);
 

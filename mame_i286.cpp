@@ -764,3 +764,8 @@ UINT32 CPU_GET_NEXT_PC()
 	return m_pc;
 }
 #endif
+
+void cpu_fetch_flush()
+{
+	// the 8086/286 cores fetch through read_byte(): nothing to forget
+}
